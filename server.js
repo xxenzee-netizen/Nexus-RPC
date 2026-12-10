@@ -3370,7 +3370,7 @@ ${SITE_STYLE}
   <div class="nav-right"><a href="/docs" class="nav-link-pill">Docs</a><a href="https://discord.gg/aTy4Y4ZCE3" target="_blank" rel="noopener noreferrer" class="nav-link-pill">Discord</a></div>
 </header>
 <section class="auth-card">
-  <div class="auth-header"><h2>Connect your account</h2><p>Log in with Discord to start your Rich Presence. No token needed.</p></div>
+  <div class="auth-header" style="text-align:center"><img src="${NEXUS_LOGO_URL}" alt="Nexus RPC logo" style="width:104px;height:104px;border-radius:26px;margin-bottom:16px;box-shadow:0 14px 34px rgba(1,6,20,.6)"><h2>Connect your account</h2><p>Log in with Discord to start your Rich Presence. No token needed.</p></div>
   ${msg ? `<p style="color:#ff9fa1;margin-bottom:12px">${msg}</p>` : ''}
   <a class="btn-primary" href="/auth/discord" style="display:block;text-align:center;text-decoration:none;background:#5865f2">Login with Discord</a>
   <div style="text-align:center;margin-top:14px"><a href="/login/token" style="font-size:12.5px;color:var(--text-muted);text-decoration:none">Login with token</a></div>
@@ -3624,6 +3624,10 @@ app.post('/set-rpc', async (req, res) => {
     delete payload.restart;
     delete payload._anchoredEnd;
     entry.device = nextDevice;
+    if (entry.mode === 'oauth') { // Discord login: one activity at a time
+      if (slot === 'media') stopRotation(entry);
+      entry.slots[slot === 'game' ? 'media' : 'game'] = null;
+    }
     entry.slots[slot] = payload;
     entry.lastSlot = slot;
     refreshPrimary(entry);
