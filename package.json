@@ -1,5 +1,5 @@
 {
-  "name": "nexus-rpc",
+  "name": "project-rpc",
   "version": "2.6.0",
   "main": "server.js",
   "scripts": {
