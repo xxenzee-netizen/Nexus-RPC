@@ -5273,7 +5273,15 @@ async function fetchDiscordApp(appId) {
     const r = await fetchWithTimeout(`https://discord.com/api/v9/applications/${id}/rpc`, { headers: { 'User-Agent': BROWSER_UA } }, 6000);
     if (r.ok) {
       const j = await r.json();
-      if (j && j.id) info = { id: String(j.id), name: String(j.name || ''), icon: j.icon ? `https://cdn.discordapp.com/app-icons/${j.id}/${j.icon}.png?size=512` : '' };
+      if (j && j.id) {
+        const gCached = cachedGames.find(x => x.id === String(j.id));
+        const realIcon = j.icon
+          ? `https://cdn.discordapp.com/app-icons/${j.id}/${j.icon}.png?size=512`
+          : (gCached && gCached.iconHash
+              ? `https://cdn.discordapp.com/app-icons/${gCached.id}/${gCached.iconHash}.png?size=512`
+              : getGameIconFallback(j.id, j.name));
+        info = { id: String(j.id), name: String(j.name || ''), icon: realIcon };
+      }
     }
   } catch (e) {}
   if (!info) { // not reachable: the detectable list has the same data
@@ -5287,22 +5295,22 @@ async function fetchDiscordApp(appId) {
 }
 
 const normGameName = n => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-// High-res PNG fallbacks for games whose Discord /applications/detectable entry has no icon_hash
+// Real official logo fallbacks for games whose Discord /applications/detectable entry has no icon_hash
 const GAME_ICON_FALLBACKS = {
-  minecraft: 'https://img.icons8.com/color/256/minecraft-grass-cube.png',
-  fortnite: 'https://img.icons8.com/color/256/fortnite.png',
-  roblox: 'https://img.icons8.com/color/256/roblox.png',
-  worldofwarcraft: 'https://img.icons8.com/color/256/world-of-warcraft.png',
-  hearthstone: 'https://img.icons8.com/color/256/hearthstone.png',
-  heroesofthestorm: 'https://img.icons8.com/color/256/heroes-of-the-storm.png',
-  finalfantasyxivonline: 'https://img.icons8.com/color/256/final-fantasy.png',
-  finalfantasyxiv: 'https://img.icons8.com/color/256/final-fantasy.png'
+  minecraft: 'https://cdn.discordapp.com/app-icons/356875570916753438/166fbad351ecdd02d11a3b464748f66b.png?size=512',
+  fortnite: 'https://commons.wikimedia.org/wiki/Special:FilePath/Fortnite.png?width=512',
+  roblox: 'https://commons.wikimedia.org/wiki/Special:FilePath/Roblox_Logo_2025.png?width=512',
+  worldofwarcraft: 'https://commons.wikimedia.org/wiki/Special:FilePath/WoW_icon.svg?width=512',
+  hearthstone: '',
+  heroesofthestorm: '',
+  finalfantasyxivonline: 'https://commons.wikimedia.org/wiki/Special:FilePath/Final_Fantasy_XIV_Online_logo.svg?width=512',
+  finalfantasyxiv: 'https://commons.wikimedia.org/wiki/Special:FilePath/Final_Fantasy_XIV_Online_logo.svg?width=512'
 };
 const GAME_ICON_FALLBACK_BY_ID = {
-  '363445589247131668': 'https://img.icons8.com/color/256/roblox.png',
-  '1402418696150917221': 'https://img.icons8.com/color/256/minecraft-grass-cube.png',
-  '356875570916753438': 'https://img.icons8.com/color/256/minecraft-grass-cube.png',
-  '1402418703554842694': 'https://img.icons8.com/color/256/fortnite.png'
+  '363445589247131668': 'https://commons.wikimedia.org/wiki/Special:FilePath/Roblox_Logo_2025.png?width=512',
+  '1402418696150917221': 'https://cdn.discordapp.com/app-icons/356875570916753438/166fbad351ecdd02d11a3b464748f66b.png?size=512',
+  '356875570916753438': 'https://cdn.discordapp.com/app-icons/356875570916753438/166fbad351ecdd02d11a3b464748f66b.png?size=512',
+  '1402418703554842694': 'https://commons.wikimedia.org/wiki/Special:FilePath/Fortnite.png?width=512'
 };
 function getGameIconFallback(id, name) {
   const cleanId = String(id || '').trim();
@@ -5341,7 +5349,7 @@ async function resolveGameApp(payload) {
   const isValApp = app.id === VALORANT_APP_ID || /^valorant$/i.test(canonicalName || '');
   if (isValApp && (!img || img === '/assets/valorant-rpc.png' || img.startsWith('data:image/png;base64,') || /cdn\.discordapp\.com\/app-icons\//.test(img))) {
     payload.largeImage = await getValorantPublicUrl();
-  } else if ((app.icon || getGameIconFallback(app.id, canonicalName)) && (!img || /cdn\.discordapp\.com\/app-icons\//.test(img))) {
+  } else if ((app.icon || getGameIconFallback(app.id, canonicalName)) && (!img || /cdn\.discordapp\.com\/app-icons\//.test(img) || /img\.icons8\.com\//.test(img))) {
     payload.largeImage = app.icon || getGameIconFallback(app.id, canonicalName);
   }
   if (!String(payload.largeText || '').trim() || normGameName(payload.largeText) === 'roblox') payload.largeText = canonicalName;
@@ -7727,7 +7735,7 @@ app.get('/games', async (req, res) => {
       id: g.id,
       name: g.name,
       icon: g.iconHash
-        ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=128`
+        ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512`
         : getGameIconFallback(g.id, g.name)
     })),
     hasMore: start + limit < filtered.length
