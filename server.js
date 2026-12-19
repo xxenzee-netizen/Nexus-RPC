@@ -5275,18 +5275,20 @@ async function fetchDiscordApp(appId) {
       const j = await r.json();
       if (j && j.id) {
         const gCached = cachedGames.find(x => x.id === String(j.id));
-        const realIcon = j.icon
-          ? `https://cdn.discordapp.com/app-icons/${j.id}/${j.icon}.png?size=512`
-          : (gCached && gCached.iconHash
-              ? `https://cdn.discordapp.com/app-icons/${gCached.id}/${gCached.iconHash}.png?size=512`
-              : getGameIconFallback(j.id, j.name));
-        info = { id: String(j.id), name: String(j.name || ''), icon: realIcon };
+        const iconHash = j.icon || j.icon_hash || j.cover_image || j.cover_image_hash || (gCached && (gCached.iconHash || gCached.coverHash)) || '';
+        const iconUrl = iconHash
+          ? `https://cdn.discordapp.com/app-icons/${j.id}/${iconHash}.png?size=512`
+          : getGameIconFallback(j.id, j.name);
+        info = { id: String(j.id), name: String(j.name || ''), icon: iconUrl };
       }
     }
   } catch (e) {}
   if (!info) { // not reachable: the detectable list has the same data
     const g = cachedGames.find(x => x.id === id);
-    if (g) info = { id: g.id, name: g.name, icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512` : getGameIconFallback(g.id, g.name) };
+    if (g) {
+      const h = g.iconHash || g.coverHash || '';
+      info = { id: g.id, name: g.name, icon: h ? `https://cdn.discordapp.com/app-icons/${g.id}/${h}.png?size=512` : getGameIconFallback(g.id, g.name) };
+    }
   }
   if (info && (info.id === '363445589247131668' || normGameName(info.name) === 'roblox')) info.name = 'ROBLOX';
   while (appInfoCache.size >= 250) appInfoCache.delete(appInfoCache.keys().next().value);
@@ -5295,31 +5297,20 @@ async function fetchDiscordApp(appId) {
 }
 
 const normGameName = n => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-// Real official logo fallbacks for games whose Discord /applications/detectable entry has no icon_hash
-const GAME_ICON_FALLBACKS = {
-  minecraft: 'https://cdn.discordapp.com/app-icons/356875570916753438/166fbad351ecdd02d11a3b464748f66b.png?size=512',
-  fortnite: 'https://commons.wikimedia.org/wiki/Special:FilePath/Fortnite.png?width=512',
-  roblox: 'https://commons.wikimedia.org/wiki/Special:FilePath/Roblox_Logo_2025.png?width=512',
-  worldofwarcraft: 'https://commons.wikimedia.org/wiki/Special:FilePath/WoW_icon.svg?width=512',
-  hearthstone: '',
-  heroesofthestorm: '',
-  finalfantasyxivonline: 'https://commons.wikimedia.org/wiki/Special:FilePath/Final_Fantasy_XIV_Online_logo.svg?width=512',
-  finalfantasyxiv: 'https://commons.wikimedia.org/wiki/Special:FilePath/Final_Fantasy_XIV_Online_logo.svg?width=512'
-};
-const GAME_ICON_FALLBACK_BY_ID = {
-  '363445589247131668': 'https://commons.wikimedia.org/wiki/Special:FilePath/Roblox_Logo_2025.png?width=512',
-  '1402418696150917221': 'https://cdn.discordapp.com/app-icons/356875570916753438/166fbad351ecdd02d11a3b464748f66b.png?size=512',
-  '356875570916753438': 'https://cdn.discordapp.com/app-icons/356875570916753438/166fbad351ecdd02d11a3b464748f66b.png?size=512',
-  '1402418703554842694': 'https://commons.wikimedia.org/wiki/Special:FilePath/Fortnite.png?width=512'
-};
+// Resolves the real Discord app-icon / cover URL from Discord's detectable applications cache (no third-party icon packs)
 function getGameIconFallback(id, name) {
   const cleanId = String(id || '').trim();
-  if (GAME_ICON_FALLBACK_BY_ID[cleanId]) return GAME_ICON_FALLBACK_BY_ID[cleanId];
   const key = normGameName(name);
-  if (GAME_ICON_FALLBACKS[key]) return GAME_ICON_FALLBACKS[key];
-  if (key.includes('minecraft')) return GAME_ICON_FALLBACKS.minecraft;
-  if (key.includes('fortnite')) return GAME_ICON_FALLBACKS.fortnite;
-  if (key.includes('roblox')) return GAME_ICON_FALLBACKS.roblox;
+  if (cleanId) {
+    const byId = cachedGames.find(x => x.id === cleanId && (x.iconHash || x.coverHash));
+    if (byId) return `https://cdn.discordapp.com/app-icons/${byId.id}/${byId.iconHash || byId.coverHash}.png?size=512`;
+  }
+  if (key) {
+    const byNameIcon = cachedGames.find(x => normGameName(x.name) === key && x.iconHash);
+    if (byNameIcon) return `https://cdn.discordapp.com/app-icons/${byNameIcon.id}/${byNameIcon.iconHash}.png?size=512`;
+    const byNameCover = cachedGames.find(x => normGameName(x.name) === key && x.coverHash);
+    if (byNameCover) return `https://cdn.discordapp.com/app-icons/${byNameCover.id}/${byNameCover.coverHash}.png?size=512`;
+  }
   return '';
 }
 async function findGameByName(name) {
@@ -5331,7 +5322,9 @@ async function findGameByName(name) {
   const g = (canonicalId && cachedGames.find(x => x.id === canonicalId))
     || cachedGames.find(x => normGameName(x.name) === key && x.iconHash)
     || cachedGames.find(x => normGameName(x.name) === key);
-  return g ? { id: g.id, name: g.name, icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512` : getGameIconFallback(g.id, g.name) } : null;
+  if (!g) return null;
+  const h = g.iconHash || g.coverHash || '';
+  return { id: g.id, name: g.name, icon: h ? `https://cdn.discordapp.com/app-icons/${g.id}/${h}.png?size=512` : getGameIconFallback(g.id, g.name) };
 }
 
 // Fills in the real Application ID, name and icon of the game before it is sent to Discord
@@ -5383,7 +5376,8 @@ async function loadGamesCache() {
         compact.push({
           id: g.id,
           name: displayName,
-          iconHash: g.icon_hash || g.icon || ''
+          iconHash: g.icon_hash || g.icon || '',
+          coverHash: g.cover_image_hash || g.cover_image || ''
         });
       }
       data = null;
@@ -7734,8 +7728,8 @@ app.get('/games', async (req, res) => {
     games: filtered.slice(start, start + limit).map(g => ({
       id: g.id,
       name: g.name,
-      icon: g.iconHash
-        ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512`
+      icon: (g.iconHash || g.coverHash)
+        ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash || g.coverHash}.png?size=512`
         : getGameIconFallback(g.id, g.name)
     })),
     hasMore: start + limit < filtered.length
