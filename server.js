@@ -8178,6 +8178,12 @@ async function deleteHeadless(entry, slot) {
   try { await headlessRequest(user, '/users/@me/headless-sessions/delete', { token }); } catch (e) {}
 }
 
+async function deleteAllHeadless(entry, keepSlots = new Set()) {
+  if (!entry || !entry.headless) return;
+  const slots = Object.keys(entry.headless).filter(k => entry.headless[k] && !keepSlots.has(k));
+  await Promise.all(slots.map(k => deleteHeadless(entry, k).catch(() => {})));
+}
+
 /* ---------- payload -> Discord activity ---------- */
 function oauthTimestamps(payload) {
   const now = Date.now();
@@ -8616,25 +8622,45 @@ async function syncOAuthPresence(entry, syncOpts = {}) {
             }
           }));
           entry.lastSent = { signature: JSON.stringify(acts), at: Date.now() };
-          if (entry.headless?.main) deleteHeadless(entry, 'main').catch(() => {});
+          deleteAllHeadless(entry).catch(() => {});
         } catch (gwErr) {
           closeOAuthGateway(entry);
-          const focusFirst = live.filter(([sl]) => sl === syncOpts.focusSlot).concat(live.filter(([sl]) => sl !== syncOpts.focusSlot)).slice(0, 1);
-          const fallbackActs = await Promise.all(focusFirst.map(([, payload]) => buildOAuthActivity(payload, user.id, { forGateway: false })));
-          await sendHeadless(entry, 'main', fallbackActs);
-          entry.lastSent = { signature: JSON.stringify(fallbackActs), at: Date.now() };
+          const prioritized = live.filter(([sl]) => sl === syncOpts.focusSlot)
+            .concat(live.filter(([sl]) => sl !== syncOpts.focusSlot))
+            .slice(0, 2);
+          const keepSlots = new Set(prioritized.map(([sl]) => sl));
+          const sentFallback = [];
+          for (const [sl, payload] of prioritized) {
+            const fbAct = await buildOAuthActivity(payload, user.id, { forGateway: false });
+            await sendHeadless(entry, sl, [fbAct]);
+            sentFallback.push(fbAct);
+          }
+          await deleteAllHeadless(entry, keepSlots);
+          entry.lastSent = { signature: JSON.stringify(sentFallback), at: Date.now() };
         }
       } else {
         const signature = JSON.stringify(acts);
         const fresh = entry.lastSent && entry.lastSent.signature === signature && Date.now() - entry.lastSent.at < 60000;
         try {
           if (!fresh) {
-            let mainAct = acts.slice(0, 1);
-            if (syncOpts.focusSlot && live.length > 1) {
-              const focusIdx = live.findIndex(([sl]) => sl === syncOpts.focusSlot);
-              if (focusIdx >= 0 && slotActs[focusIdx]) mainAct = [slotActs[focusIdx]];
+            const pairs = [];
+            for (let i = 0; i < live.length; i++) {
+              if (results[i].status === 'fulfilled') pairs.push([live[i][0], results[i].value]);
             }
-            await sendHeadless(entry, 'main', mainAct);
+            const prioritized = pairs.filter(([sl]) => sl === syncOpts.focusSlot)
+              .concat(pairs.filter(([sl]) => sl !== syncOpts.focusSlot))
+              .slice(0, 2);
+            const keepSlots = new Set(prioritized.map(([sl]) => sl));
+            let firstErr = null;
+            for (const [sl, act] of prioritized) {
+              try {
+                await sendHeadless(entry, sl, [act]);
+              } catch (slotErr) {
+                if (!firstErr || sl === syncOpts.focusSlot) firstErr = slotErr;
+              }
+            }
+            await deleteAllHeadless(entry, keepSlots);
+            if (firstErr) throw firstErr;
             entry.lastSent = { signature, at: Date.now() };
           }
         }
@@ -8651,7 +8677,7 @@ async function syncOAuthPresence(entry, syncOpts = {}) {
           gw.ws.send(JSON.stringify({ op: 3, d: { since: statusVal === 'idle' ? Date.now() : null, activities: [], status: statusVal, afk: statusVal === 'idle' } }));
         } catch (e) {}
       }
-      await deleteHeadless(entry, 'main');
+      await deleteAllHeadless(entry);
     }
   }
 
@@ -8706,7 +8732,7 @@ async function oauthClearAll(entry) {
       entry.oauthGw.ws.send(JSON.stringify({ op: 3, d: { since: null, activities: [], status: 'online', afk: false } }));
     } catch (e) {}
   }
-  await deleteHeadless(entry, 'main');
+  await deleteAllHeadless(entry);
   if (entry.oauthTimer) { clearInterval(entry.oauthTimer); entry.oauthTimer = null; }
   const user = oauthUsers.get(entry.oauthUserId);
   if (user) { user.slots = null; saveOAuthStore(); }
@@ -8788,8 +8814,8 @@ ${SITE_STYLE}
 <section class="auth-card">
   <div class="auth-header" style="text-align:center"><img src="${NEXUS_LOGO_URL}" alt="Project Nexus logo" style="width:104px;height:104px;border-radius:26px;margin-bottom:16px;box-shadow:0 14px 34px rgba(1,6,20,.6)"><h2>Connect your account</h2><p>Log in with Discord to start your Rich Presence. No token needed.</p></div>
   ${msg ? `<p style="color:#ff9fa1;margin-bottom:12px">${msg}</p>` : ''}
-  <a class="btn-primary" href="/auth/discord" style="display:block;text-align:center;text-decoration:none;background:#5865f2"><img src="https://cdn.simpleicons.org/discord/ffffff" alt="" style="width:20px;height:20px;vertical-align:-4px;margin-right:9px">Login with Discord <span class="beta-badge" style="margin-left:8px;background:rgba(255,255,255,0.2);color:#fff;border-color:rgba(255,255,255,0.35);">BETA</span></a>
-  <div style="text-align:center;margin-top:14px"><a href="/login/token" style="font-size:12.5px;color:var(--text-muted);text-decoration:none">Login with token <span class="beta-badge" style="margin-left:6px;color:#10b981;border-color:rgba(16,185,129,0.4);background:rgba(16,185,129,0.14);">RECOMMENDED</span></a></div>
+  <a class="btn-primary" href="/auth/discord" style="display:block;text-align:center;text-decoration:none;background:#5865f2"><img src="https://cdn.simpleicons.org/discord/ffffff" alt="" style="width:20px;height:20px;vertical-align:-4px;margin-right:9px">Login with Discord <span class="beta-badge" style="margin-left:8px;background:rgba(16,185,129,0.22);color:#d1fae5;border-color:rgba(16,185,129,0.5);">RECOMMENDED</span></a>
+  <div style="text-align:center;margin-top:14px"><a href="/login/token" style="font-size:12.5px;color:var(--text-muted);text-decoration:none">Login with token</a></div>
 </section>
 <footer class="site-footer">&copy; 2026 <span>Project Nexus</span>. All rights reserved.<br><a href="/docs" style="color:inherit">Read the docs</a></footer>
 </div>
@@ -9769,9 +9795,6 @@ app.post('/set-rpc', async (req, res) => {
     }
     delete payload.restart;
     entry.device = nextDevice;
-    if (entry.mode === 'oauth' && slot === 'media') {
-      stopRotation(entry);
-    }
     if (slot === 'game' && payload.dynamicAbout) {
       initDynamicGamePayload(payload);
     }

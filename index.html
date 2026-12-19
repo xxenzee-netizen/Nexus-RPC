@@ -4991,11 +4991,11 @@
       github:  { id: '1124359751011893319', name: 'GitHub', details: 'Reviewing pull requests', state: 'Pushing commits', icon: 'https://www.google.com/s2/favicons?domain=github.com&sz=128' },
       figma:   { id: '789291722646618122', name: 'Figma', details: 'Designing UI', state: 'Editing canvas', icon: 'https://www.google.com/s2/favicons?domain=figma.com&sz=128' },
       blender: { id: '523846266680180736', name: 'Blender', details: '3D Modeling', state: 'Rendering scene', icon: 'https://www.google.com/s2/favicons?domain=blender.org&sz=128' },
-      unity:   { id: '463151177836658699', name: 'Unity', details: 'Building a game', state: 'Editing scene', icon: 'https://www.google.com/s2/favicons?domain=unity.com&sz=128' },
-      unreal:  { id: '463151177836658699', name: 'Unreal Engine', details: 'Editing level', state: 'Compiling shaders', icon: 'https://www.google.com/s2/favicons?domain=unrealengine.com&sz=128' },
-      obs:     { id: '463151177836658699', name: 'OBS Studio', details: 'Recording & Streaming', state: 'Live Scene', icon: 'https://www.google.com/s2/favicons?domain=obsproject.com&sz=128' },
-      notion:  { id: '463151177836658699', name: 'Notion', details: 'Writing notes', state: 'Planning workspace', icon: 'https://www.google.com/s2/favicons?domain=notion.so&sz=128' },
-      steam:   { id: '463151177836658699', name: 'Steam', details: 'Browsing Library', state: 'Online', icon: 'https://www.google.com/s2/favicons?domain=store.steampowered.com&sz=128' }
+      unity:   { id: '', name: 'Unity', details: 'Building a game', state: 'Editing scene', icon: 'https://www.google.com/s2/favicons?domain=unity.com&sz=128' },
+      unreal:  { id: '', name: 'Unreal Engine', details: 'Editing level', state: 'Compiling shaders', icon: 'https://www.google.com/s2/favicons?domain=unrealengine.com&sz=128' },
+      obs:     { id: '', name: 'OBS Studio', details: 'Recording & Streaming', state: 'Live Scene', icon: 'https://www.google.com/s2/favicons?domain=obsproject.com&sz=128' },
+      notion:  { id: '', name: 'Notion', details: 'Writing notes', state: 'Planning workspace', icon: 'https://www.google.com/s2/favicons?domain=notion.so&sz=128' },
+      steam:   { id: '', name: 'Steam', details: 'Browsing Library', state: 'Online', icon: 'https://www.google.com/s2/favicons?domain=store.steampowered.com&sz=128' }
     };
 
     function openQuickApp(key) {
@@ -5040,8 +5040,24 @@
         }).catch(() => {});
       }
       document.getElementById('modalGameTitle').innerText = game.name;
-      document.getElementById('modalGameId').innerText = `App ID: ${game.id}`;
-      const same = currentActiveRPC && currentActiveRPC.appId === game.id;
+      document.getElementById('modalGameId').innerText = game.id ? `App ID: ${game.id}` : 'App ID: Auto (Discord API)';
+      if (!game.id && game.name && !isValModal) {
+        const expectedName = String(game.name);
+        apiFetch(`/api/app-lookup?name=${encodeURIComponent(expectedName)}`).then(r => r.ok ? r.json() : null).then(d => {
+          if (d && d.id && document.getElementById('modalGameName')?.value === expectedName) {
+            document.getElementById('modalAppId').value = d.id;
+            document.getElementById('modalGameId').innerText = `App ID: ${d.id}`;
+            if (d.icon && String(d.id) !== '383226320970055681') {
+              const curImg = String(document.getElementById('modalGameImage')?.value || '').trim();
+              if (!curImg || curImg.includes('cdn.discordapp.com/app-icons/') || curImg.includes('/api/app-icon/') || curImg.includes('google.com/s2/favicons')) {
+                document.getElementById('modalGameImage').value = d.icon;
+                modalImgEl.src = d.icon;
+              }
+            }
+          }
+        }).catch(() => {});
+      }
+      const same = currentActiveRPC && ((game.id && currentActiveRPC.appId === game.id) || (!game.id && currentActiveRPC.name && currentActiveRPC.name.toLowerCase() === String(game.name || '').toLowerCase()));
       populateDynamicPresets(game.name, same ? currentActiveRPC.dynamicPreset : '');
       const dynChecked = Boolean(same && currentActiveRPC.dynamicAbout);
       document.getElementById('modalDynamicAbout').checked = dynChecked;
