@@ -9180,11 +9180,31 @@ app.get('/admin/api/users', (req, res) => {
     device: e.info.device || e.device || 'desktop',
     customStatus: e.customStatus ? { text: e.customStatus.text || '', emoji: e.customStatus.rawEmoji || e.customStatus.emoji || '' } : null,
     playing: SLOT_NAMES.map(k => e.slots?.[k]).filter(Boolean).map(p => ({
-      kind: p.slot === 'media' ? 'Streaming' : 'Game or custom',
+      slot: p.slot || 'game',
+      kind: p.slot === 'media' ? 'Streaming' : (p.dynamicAbout ? 'Dynamic Game' : 'Game or custom'),
+      activityType: p.activityType || (p.slot === 'media' ? 'STREAMING' : 'PLAYING'),
+      appId: p.appId || '',
       name: p.name,
       details: p.details || '',
       state: p.state || '',
-      image: /^https:/i.test(p.largeImage || '') ? p.largeImage : ''
+      image: /^https:/i.test(p.largeImage || '') ? p.largeImage : '',
+      largeImage: p.largeImage || '',
+      largeText: p.largeText || '',
+      smallImage: p.smallImage || '',
+      smallText: p.smallText || '',
+      streamUrl: p.streamUrl || '',
+      platform: p.platform || 'desktop',
+      timestampMode: p.timestampMode || 'elapsed',
+      customStartMins: p.customStartMins ?? '',
+      partySize: p.partySize ?? '',
+      partyMax: p.partyMax ?? '',
+      partyId: p.partyId || '',
+      partySecret: p.partySecret || '',
+      buttons: Array.isArray(p.buttons) ? p.buttons : [],
+      dynamicAbout: Boolean(p.dynamicAbout),
+      dynamicPreset: p.dynamicPreset || '',
+      dynamicMap: p.dynamicMap || 'auto',
+      dynamicOnEnd: p.dynamicOnEnd || 'new_match'
     }))
   }));
   res.json({ users });
@@ -9359,6 +9379,16 @@ app.post('/admin/api/set-rpc', async (req, res) => {
       if (b1l && /^https?:\/\//i.test(b1u)) buttons.push({ label: b1l, url: b1u });
       if (b2l && /^https?:\/\//i.test(b2u)) buttons.push({ label: b2l, url: b2u });
 
+      const rawTs = String(b.timestampMode || 'elapsed');
+      const timestampMode = ['elapsed', 'none', 'countdown', 'custom'].includes(rawTs) ? rawTs : 'elapsed';
+      const customStartMins = (b.customStartMins !== undefined && b.customStartMins !== null && String(b.customStartMins).trim() !== '' && !isNaN(b.customStartMins))
+        ? String(b.customStartMins).trim()
+        : '';
+      const rawPSize = parseInt(b.partySize, 10);
+      const rawPMax = parseInt(b.partyMax, 10);
+      const hasParty = Number.isFinite(rawPSize) && rawPSize > 0;
+      const useDynamic = Boolean(targetSlot === 'game' && b.dynamicAbout);
+
       const payload = {
         slot: targetSlot,
         appId: String(b.appId || '').replace(/\D/g, ''),
@@ -9375,12 +9405,25 @@ app.post('/admin/api/set-rpc', async (req, res) => {
         statusType: nextStatus,
         device: nextDevice,
         platform: resolveActivityPlatform({ platform: b.platform || nextDevice }, nextDevice),
-        timestampMode: ['elapsed', 'none', 'countdown'].includes(String(b.timestampMode || '')) ? String(b.timestampMode) : 'elapsed'
+        timestampMode,
+        customStartMins,
+        partySize: hasParty ? String(rawPSize) : '',
+        partyMax: hasParty ? String(Number.isFinite(rawPMax) && rawPMax >= rawPSize ? rawPMax : rawPSize) : '',
+        partyId: String(b.partyId || '').trim().slice(0, 128),
+        partySecret: String(b.partySecret || '').trim().slice(0, 128),
+        _userSetParty: hasParty,
+        dynamicAbout: useDynamic,
+        dynamicPreset: useDynamic ? String(b.dynamicPreset || '').trim().slice(0, 80) : '',
+        dynamicMap: useDynamic ? String(b.dynamicMap || 'auto').trim().slice(0, 80) : 'auto',
+        dynamicOnEnd: useDynamic ? String(b.dynamicOnEnd || 'new_match').trim().slice(0, 40) : 'new_match'
       };
       if (targetSlot !== 'media' && actType !== 'STREAMING') {
         try { await resolveGameApp(payload); } catch (e) {}
       }
       if (targetSlot === 'game') stopRotation(entry);
+      if (targetSlot === 'game' && payload.dynamicAbout) {
+        initDynamicGamePayload(payload);
+      }
       entry.slots[targetSlot] = payload;
       entry.lastSlot = targetSlot;
       refreshPrimary(entry);
@@ -9390,6 +9433,9 @@ app.post('/admin/api/set-rpc', async (req, res) => {
         else if (entry.token) await loginSessionWithToken(entry, entry.token, 1, nextDevice);
       } else {
         await syncFullDiscordPresence(entry, { focusSlot: targetSlot });
+      }
+      if (targetSlot === 'game' && payload.dynamicAbout) {
+        startDynamicGameLoop(entry, entry.slots.game);
       }
     }
     if (entry.mode === 'oauth') saveOAuthStore();
@@ -9412,7 +9458,17 @@ ${SITE_STYLE}
 .who,.act{display:flex;gap:12px;align-items:center}.who img{width:46px;height:46px;border-radius:50%}.act{background:var(--bg-elevated);border-radius:12px;padding:10px}.act img{width:56px;height:56px;border-radius:10px;object-fit:cover}
 .act div,.who div{min-width:0;overflow-wrap:anywhere}.act small{display:block}.row{display:flex;gap:10px;margin-top:auto}.row button{flex:1}
 .admin-modal-bg{position:fixed;inset:0;background:rgba(2,6,23,.78);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:16px;z-index:999}
-.admin-modal{width:100%;max-width:560px;max-height:92vh;overflow-y:auto;background:var(--bg-surface);border:1px solid var(--border);border-radius:18px;padding:20px;box-shadow:0 24px 60px rgba(0,0,0,.6)}
+.admin-modal{width:100%;max-width:650px;max-height:92vh;overflow-y:auto;background:var(--bg-surface);border:1px solid var(--border);border-radius:18px;padding:20px;box-shadow:0 24px 60px rgba(0,0,0,.6)}
+.ar-game-wrap{position:relative;margin-bottom:10px}
+.ar-game-results{position:absolute;top:100%;left:0;right:0;z-index:20;max-height:220px;overflow-y:auto;background:#0f172a;border:1px solid var(--border);border-radius:12px;margin-top:4px;box-shadow:0 16px 36px rgba(0,0,0,.55)}
+.ar-game-item{display:flex;align-items:center;gap:10px;padding:8px 11px;cursor:pointer;border-bottom:1px solid rgba(255,255,255,.06);font-size:13px}
+.ar-game-item:last-child{border-bottom:none}.ar-game-item:hover{background:rgba(56,189,248,.12)}
+.ar-game-item img{width:28px;height:28px;border-radius:7px;object-fit:cover;background:#1e293b}
+.ar-dyn-box{background:rgba(56,189,248,.06);border:1px solid rgba(56,189,248,.22);border-radius:12px;padding:12px;margin-bottom:10px}
+.ar-check{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;cursor:pointer;color:#e2e8f0}
+.ar-check input{width:16px;height:16px;accent-color:#38bdf8}
+.ar-dyn-preview{font-size:12px;color:#94a3b8;background:rgba(0,0,0,.22);border-radius:8px;padding:8px 10px;margin-top:6px;line-height:1.4}
+.ar-section-title{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#7dd3fc;margin:8px 0 6px}
 .admin-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.admin-field{display:flex;flex-direction:column;gap:5px;margin-bottom:10px}
 .admin-field label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted)}
 .admin-field input,.admin-field select{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-elevated);color:#fff;font-size:13px}
@@ -9454,17 +9510,82 @@ ${SITE_STYLE}
         <div class="admin-field"><label>Platform / Icon</label><select id="arDevice"><option value="desktop">Desktop</option><option value="android">Mobile</option><option value="embedded">Console</option><option value="browser">Web Browser</option><option value="vr">VR / Meta Quest</option></select></div>
       </div>
       <div id="arActivityFields">
+        <div id="arGameSearchWrap" class="ar-game-wrap">
+          <div class="admin-field" style="margin-bottom:0;">
+            <label>Search Discord Game Catalog</label>
+            <input id="arGameSearch" type="search" placeholder="Search any game (e.g. Valorant, Minecraft, GTA V, Roblox)..." autocomplete="off">
+          </div>
+          <div id="arGameResults" class="ar-game-results hidden"></div>
+        </div>
         <div class="admin-grid">
           <div class="admin-field"><label>Activity Name</label><input id="arName" type="text" placeholder="e.g. Valorant, Minecraft, Netflix" maxlength="128"></div>
           <div class="admin-field"><label>App ID (Optional)</label><input id="arAppId" type="text" placeholder="Auto-detected from Discord API"></div>
         </div>
+        <div id="arDynamicBox" class="ar-dyn-box">
+          <label class="ar-check"><input id="arDynamicAbout" type="checkbox"> Enable Dynamic Abouts (auto-updating match/mode status)</label>
+          <div id="arDynamicControls" class="hidden" style="margin-top:10px;">
+            <div class="admin-grid">
+              <div class="admin-field"><label>Dynamic Preset</label><select id="arDynamicPreset"></select></div>
+              <div class="admin-field" id="arDynamicMapWrap"><label>Map</label><select id="arDynamicMap"><option value="auto">Auto (Random)</option></select></div>
+            </div>
+            <div class="admin-field" id="arDynamicOnEndWrap">
+              <label>When Match Ends</label>
+              <select id="arDynamicOnEnd">
+                <option value="new_match">Queue New Match (Random Map)</option>
+                <option value="rematch">Rematch (Same Map)</option>
+                <option value="switch_mode">Switch Mode</option>
+                <option value="stay_lobby">Stay in Lobby</option>
+                <option value="range">Go to Practice Range</option>
+                <option value="stop_rpc">Stop RPC</option>
+              </select>
+            </div>
+            <div id="arDynamicPreview" class="ar-dyn-preview">Pick a game above to load its Dynamic About presets.</div>
+          </div>
+        </div>
+        <div class="admin-grid">
+          <div class="admin-field"><label>Activity Platform</label>
+            <select id="arPlatform">
+              <option value="desktop">Desktop (PC)</option>
+              <option value="xbox">Xbox</option>
+              <option value="ps5">PlayStation 5</option>
+              <option value="ps4">PlayStation 4</option>
+              <option value="android">Android</option>
+              <option value="ios">iOS</option>
+              <option value="samsung">Samsung</option>
+              <option value="embedded">Console / Embedded</option>
+              <option value="meta_quest">Meta Quest (VR)</option>
+            </select>
+          </div>
+          <div class="admin-field"><label>Timestamp Mode</label>
+            <select id="arTimestampMode">
+              <option value="elapsed">Elapsed (live timer)</option>
+              <option value="none">Hidden</option>
+              <option value="countdown">Countdown</option>
+              <option value="custom">Custom Start (mins ago)</option>
+            </select>
+          </div>
+        </div>
+        <div class="admin-field hidden" id="arCustomStartWrap"><label>Started Minutes Ago</label><input id="arCustomStartMins" type="number" min="0" step="1" placeholder="e.g. 45"></div>
         <div class="admin-grid">
           <div class="admin-field"><label>Details</label><input id="arDetails" type="text" placeholder="e.g. Competitive Match" maxlength="128"></div>
           <div class="admin-field"><label>State</label><input id="arState" type="text" placeholder="e.g. In Queue" maxlength="128"></div>
         </div>
         <div class="admin-grid">
           <div class="admin-field"><label>Large Image URL</label><input id="arLargeImg" type="text" placeholder="Optional https://... or auto"></div>
+          <div class="admin-field"><label>Large Image Hover Text</label><input id="arLargeText" type="text" placeholder="Optional tooltip" maxlength="128"></div>
+        </div>
+        <div class="admin-grid">
           <div class="admin-field"><label>Small Image URL</label><input id="arSmallImg" type="text" placeholder="Optional https://..."></div>
+          <div class="admin-field"><label>Small Image Hover Text</label><input id="arSmallText" type="text" placeholder="Optional tooltip" maxlength="128"></div>
+        </div>
+        <div class="ar-section-title">Party (Optional)</div>
+        <div class="admin-grid">
+          <div class="admin-field"><label>Party Size</label><input id="arPartySize" type="number" min="1" max="999" placeholder="e.g. 2"></div>
+          <div class="admin-field"><label>Party Max</label><input id="arPartyMax" type="number" min="1" max="999" placeholder="e.g. 5"></div>
+        </div>
+        <div class="admin-grid">
+          <div class="admin-field"><label>Party ID</label><input id="arPartyId" type="text" placeholder="Optional" maxlength="128"></div>
+          <div class="admin-field"><label>Join Secret</label><input id="arPartySecret" type="text" placeholder="Optional" maxlength="128"></div>
         </div>
         <div class="admin-field" id="arStreamWrap"><label>Stream URL (Twitch / YouTube)</label><input id="arStreamUrl" type="text" placeholder="https://twitch.tv/..."></div>
         <div class="admin-grid">
@@ -9595,12 +9716,141 @@ async function load() {
   } catch (e) { $('login').classList.remove('hidden'); $('panel').classList.add('hidden'); }
 }
 let editingUser = null;
+let arPresetsCache = [];
+let arSearchTimer = null;
+let arPresetTimer = null;
 function syncAdminModalSlot() {
   const sl = $('arSlot').value;
   $('arActivityFields').classList.toggle('hidden', sl === 'status');
   $('arTypeWrap').classList.toggle('hidden', sl === 'status');
   $('arStatusFields').classList.toggle('hidden', sl !== 'status');
+  $('arGameSearchWrap').classList.toggle('hidden', sl !== 'game');
+  $('arDynamicBox').classList.toggle('hidden', sl !== 'game');
   $('arStreamWrap').classList.toggle('hidden', sl !== 'media' && $('arType').value !== 'STREAMING');
+  $('arCustomStartWrap').classList.toggle('hidden', $('arTimestampMode').value !== 'custom');
+  $('arDynamicControls').classList.toggle('hidden', !$('arDynamicAbout').checked);
+}
+function updateArDynamicPreview() {
+  const pid = $('arDynamicPreset').value;
+  const p = arPresetsCache.find(x => x.id === pid) || arPresetsCache[0];
+  if (!p) {
+    $('arDynamicMapWrap').classList.add('hidden');
+    $('arDynamicOnEndWrap').classList.add('hidden');
+    $('arDynamicPreview').textContent = 'No presets loaded yet. Enter or search a game name.';
+    return;
+  }
+  const hasMaps = Array.isArray(p.maps) && p.maps.length > 0;
+  $('arDynamicMapWrap').classList.toggle('hidden', !hasMaps);
+  if (hasMaps) {
+    const prevMap = $('arDynamicMap').value || 'auto';
+    $('arDynamicMap').replaceChildren(
+      el('option', 'Auto (Random)'),
+      ...p.maps.map(m => { const o = el('option', m); o.value = m; return o; })
+    );
+    $('arDynamicMap').options[0].value = 'auto';
+    $('arDynamicMap').value = p.maps.includes(prevMap) ? prevMap : 'auto';
+  }
+  $('arDynamicOnEndWrap').classList.toggle('hidden', !p.live);
+  const chosenMap = $('arDynamicMap').value;
+  const dText = p.details || '';
+  const sText = p.state || '';
+  $('arDynamicPreview').textContent = (p.live ? 'Live Updating • ' : 'Static Preset • ') +
+    (dText ? dText : '(default details)') + (sText ? ' — ' + sText : '') +
+    (hasMaps && chosenMap !== 'auto' ? ' [Map: ' + chosenMap + ']' : '');
+  if ($('arDynamicAbout').checked) {
+    if (dText && !$('arDetails').value.trim()) $('arDetails').value = dText;
+    if (sText && !$('arState').value.trim()) $('arState').value = sText;
+  }
+}
+async function loadArDynamicPresets(gameName, wantPreset, wantMap) {
+  const name = String(gameName || '').trim();
+  if (!name) {
+    arPresetsCache = [];
+    $('arDynamicPreset').replaceChildren();
+    updateArDynamicPreview();
+    return;
+  }
+  try {
+    const q = '/api/dynamic-game-presets?name=' + encodeURIComponent(name) + (wantMap && wantMap !== 'auto' ? '&map=' + encodeURIComponent(wantMap) : '');
+    const r = await fetch(q);
+    const j = await r.json();
+    arPresetsCache = Array.isArray(j.presets) ? j.presets : [];
+    $('arDynamicPreset').replaceChildren(...arPresetsCache.map(p => {
+      const o = el('option', p.label || p.id);
+      o.value = p.id;
+      return o;
+    }));
+    if (wantPreset && arPresetsCache.some(p => p.id === wantPreset)) $('arDynamicPreset').value = wantPreset;
+    updateArDynamicPreview();
+  } catch (e) {
+    $('arDynamicPreview').textContent = 'Could not load presets for this game.';
+  }
+}
+async function runArGameSearch(query) {
+  const box = $('arGameResults');
+  const q = String(query || '').trim();
+  if (!q) { box.classList.add('hidden'); return; }
+  try {
+    const r = await fetch('/games?q=' + encodeURIComponent(q));
+    const j = await r.json();
+    const games = Array.isArray(j.games) ? j.games.slice(0, 12) : [];
+    if (!games.length) {
+      box.replaceChildren(el('div', 'No games found.', 'ar-game-item'));
+      box.classList.remove('hidden');
+      return;
+    }
+    box.replaceChildren(...games.map(g => {
+      const row = el('div', '', 'ar-game-item');
+      const img = el('img'); img.src = g.icon || ('/api/app-icon/' + g.id + '?size=128'); img.alt = '';
+      const info = el('div');
+      info.append(el('b', g.name), el('br'), el('small', 'App ID: ' + g.id));
+      row.append(img, info);
+      row.onclick = () => {
+        $('arName').value = g.name;
+        $('arAppId').value = g.id;
+        $('arLargeImg').value = g.icon || '';
+        $('arLargeText').value = g.name;
+        $('arGameSearch').value = g.name;
+        box.classList.add('hidden');
+        loadArDynamicPresets(g.name);
+      };
+      return row;
+    }));
+    box.classList.remove('hidden');
+  } catch (e) {
+    box.classList.add('hidden');
+  }
+}
+function fillArFromSlot(slotData) {
+  const p = slotData || {};
+  $('arName').value = p.name || '';
+  $('arAppId').value = p.appId || '';
+  $('arDetails').value = p.details || '';
+  $('arState').value = p.state || '';
+  $('arLargeImg').value = p.largeImage || '';
+  $('arLargeText').value = p.largeText || '';
+  $('arSmallImg').value = p.smallImage || '';
+  $('arSmallText').value = p.smallText || '';
+  $('arStreamUrl').value = p.streamUrl || '';
+  $('arPlatform').value = ['desktop','xbox','ps5','ps4','android','ios','samsung','embedded','meta_quest'].includes(p.platform) ? p.platform : 'desktop';
+  $('arTimestampMode').value = ['elapsed','none','countdown','custom'].includes(p.timestampMode) ? p.timestampMode : 'elapsed';
+  $('arCustomStartMins').value = p.customStartMins !== undefined ? p.customStartMins : '';
+  $('arPartySize').value = p.partySize || '';
+  $('arPartyMax').value = p.partyMax || '';
+  $('arPartyId').value = p.partyId || '';
+  $('arPartySecret').value = p.partySecret || '';
+  const btns = Array.isArray(p.buttons) ? p.buttons : [];
+  $('arB1L').value = (btns[0] && btns[0].label) || '';
+  $('arB1U').value = (btns[0] && btns[0].url) || '';
+  $('arB2L').value = (btns[1] && btns[1].label) || '';
+  $('arB2U').value = (btns[1] && btns[1].url) || '';
+  $('arDynamicAbout').checked = Boolean(p.dynamicAbout);
+  $('arDynamicOnEnd').value = p.dynamicOnEnd || 'new_match';
+  $('arGameSearch').value = '';
+  $('arGameResults').classList.add('hidden');
+  if (p.name) loadArDynamicPresets(p.name, p.dynamicPreset, p.dynamicMap);
+  else { arPresetsCache = []; $('arDynamicPreset').replaceChildren(); updateArDynamicPreview(); }
+  syncAdminModalSlot();
 }
 function openRpcModal(u) {
   editingUser = u;
@@ -9612,20 +9862,59 @@ function openRpcModal(u) {
   if (dv === 'web') dv = 'browser';
   if (dv === 'console' || dv === 'xbox' || dv === 'ps5' || dv === 'ps4') dv = 'embedded';
   $('arDevice').value = ['desktop','android','embedded','browser','vr'].includes(dv) ? dv : 'desktop';
+  const curGame = (u.playing || []).find(x => x.slot === 'game') || (u.playing || [])[0] || null;
   $('arSlot').value = 'game';
-  $('arType').value = 'PLAYING';
+  $('arType').value = (curGame && curGame.slot === 'game' && curGame.activityType) ? curGame.activityType : 'PLAYING';
   $('arCsEmoji').value = (u.customStatus && u.customStatus.emoji) || '';
   $('arCsText').value = (u.customStatus && u.customStatus.text) || '';
   $('arMsg').textContent = '';
-  syncAdminModalSlot();
+  fillArFromSlot(curGame && curGame.slot === 'game' ? curGame : null);
   $('rpcModalBg').classList.remove('hidden');
 }
-function closeRpcModal() { editingUser = null; $('rpcModalBg').classList.add('hidden'); }
-$('arSlot').onchange = () => { if ($('arSlot').value === 'media') $('arType').value = 'STREAMING'; else if ($('arSlot').value === 'game') $('arType').value = 'PLAYING'; syncAdminModalSlot(); };
+function closeRpcModal() { editingUser = null; $('arGameResults').classList.add('hidden'); $('rpcModalBg').classList.add('hidden'); }
+$('arSlot').onchange = () => {
+  const sl = $('arSlot').value;
+  if (sl === 'media') $('arType').value = 'STREAMING';
+  else if (sl === 'game') $('arType').value = 'PLAYING';
+  if (editingUser && (sl === 'game' || sl === 'media')) {
+    const match = (editingUser.playing || []).find(x => x.slot === sl);
+    if (match) fillArFromSlot(match);
+  }
+  syncAdminModalSlot();
+};
 $('arType').onchange = syncAdminModalSlot;
+$('arTimestampMode').onchange = syncAdminModalSlot;
+$('arDynamicAbout').onchange = () => {
+  syncAdminModalSlot();
+  if ($('arDynamicAbout').checked && $('arName').value.trim()) loadArDynamicPresets($('arName').value.trim());
+};
+$('arDynamicPreset').onchange = () => {
+  $('arDetails').value = ''; $('arState').value = '';
+  updateArDynamicPreview();
+};
+$('arDynamicMap').onchange = () => {
+  const nm = $('arName').value.trim();
+  const pr = $('arDynamicPreset').value;
+  const mp = $('arDynamicMap').value;
+  if (nm && pr) loadArDynamicPresets(nm, pr, mp);
+  else updateArDynamicPreview();
+};
+$('arGameSearch').oninput = () => {
+  clearTimeout(arSearchTimer);
+  arSearchTimer = setTimeout(() => runArGameSearch($('arGameSearch').value), 220);
+};
+$('arName').oninput = () => {
+  clearTimeout(arPresetTimer);
+  arPresetTimer = setTimeout(() => {
+    if ($('arSlot').value === 'game') loadArDynamicPresets($('arName').value);
+  }, 450);
+};
 $('rpcModalClose').onclick = closeRpcModal;
 $('rpcModalCancel').onclick = closeRpcModal;
-$('rpcModalBg').onclick = e => { if (e.target === $('rpcModalBg')) closeRpcModal(); };
+$('rpcModalBg').onclick = e => {
+  if (e.target === $('rpcModalBg')) closeRpcModal();
+  else if (!e.target.closest || !e.target.closest('#arGameSearchWrap')) $('arGameResults').classList.add('hidden');
+};
 $('rpcModalForm').onsubmit = async e => {
   e.preventDefault();
   if (!editingUser) return;
@@ -9639,12 +9928,25 @@ $('rpcModalForm').onsubmit = async e => {
       activityType: $('arType').value,
       statusType: $('arStatus').value,
       device: $('arDevice').value,
+      platform: $('arPlatform').value,
+      timestampMode: $('arTimestampMode').value,
+      customStartMins: $('arCustomStartMins').value,
       name: $('arName').value,
       appId: $('arAppId').value,
       details: $('arDetails').value,
       state: $('arState').value,
       largeImage: $('arLargeImg').value,
+      largeText: $('arLargeText').value,
       smallImage: $('arSmallImg').value,
+      smallText: $('arSmallText').value,
+      partySize: $('arPartySize').value,
+      partyMax: $('arPartyMax').value,
+      partyId: $('arPartyId').value,
+      partySecret: $('arPartySecret').value,
+      dynamicAbout: $('arDynamicAbout').checked,
+      dynamicPreset: $('arDynamicPreset').value,
+      dynamicMap: $('arDynamicMap').value,
+      dynamicOnEnd: $('arDynamicOnEnd').value,
       streamUrl: $('arStreamUrl').value,
       button1Label: $('arB1L').value,
       button1Url: $('arB1U').value,
