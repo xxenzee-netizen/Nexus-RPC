@@ -2044,6 +2044,25 @@
 
           <!-- TAB 3: Minimal Custom RPC Studio -->
           <div id="panelCustom" class="panel hidden">
+            <div style="margin-bottom:16px; padding:16px; border-radius:16px; background:rgba(15,23,42,0.55); border:1px solid var(--border);">
+              <div style="font-size:15px; font-weight:700; color:#fff; margin-bottom:12px;">Apps</div>
+              <div id="quickAppsGrid" style="display:flex; flex-wrap:wrap; gap:8px;">
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('vscode')"><span style="font-size:13px;">&#128187;</span><span>VS Code</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('cursor')"><span style="font-size:13px;">&#9000;&#65039;</span><span>Cursor</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('spotify')"><span style="font-size:13px;">&#127925;</span><span>Spotify</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('youtube')"><span style="font-size:13px;">&#9654;&#65039;</span><span>YouTube</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('twitch')"><span style="font-size:13px;">&#128250;</span><span>Twitch</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('netflix')"><span style="font-size:13px;">&#127916;</span><span>Netflix</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('github')"><span style="font-size:13px;">&#128025;</span><span>GitHub</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('figma')"><span style="font-size:13px;">&#127912;</span><span>Figma</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('blender')"><span style="font-size:13px;">&#129482;</span><span>Blender</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('unity')"><span style="font-size:13px;">&#129482;</span><span>Unity</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('unreal')"><span style="font-size:13px;">&#9881;&#65039;</span><span>Unreal Engine</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('obs')"><span style="font-size:13px;">&#128308;</span><span>OBS Studio</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('notion')"><span style="font-size:13px;">&#128221;</span><span>Notion</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('steam')"><span style="font-size:13px;">&#127918;</span><span>Steam</span></button>
+              </div>
+            </div>
             <div class="presets-box">
               <div class="presets-header">
                 <span class="field-label" style="margin:0;">Presets</span>
@@ -4964,6 +4983,36 @@
           ? 'Live mode: server automatically updates match score, maps & status every ~40s.'
           : 'Static preset: sets realistic details & state for this game.';
       }
+    }
+
+    /* Quick Apps Launcher */
+    const QUICK_APPS = {
+      vscode:  { id: '383226320970055681', name: 'Visual Studio Code', details: 'Editing server.js', state: 'Workspace: project-nexus' },
+      cursor:  { id: '1280954527154602057', name: 'Cursor', details: 'Coding with AI', state: 'Workspace: project' },
+      twitch:  { id: '356875570916753438', name: 'Twitch', details: 'Watching a stream', state: 'Live Now' },
+      github:  { id: '1124359751011893319', name: 'GitHub', details: 'Reviewing pull requests', state: 'Pushing commits' },
+      figma:   { id: '789291722646618122', name: 'Figma', details: 'Designing UI', state: 'Editing canvas' },
+      blender: { id: '523846266680180736', name: 'Blender', details: '3D Modeling', state: 'Rendering scene' },
+      unity:   { id: '463151177836658699', name: 'Unity', details: 'Building a game', state: 'Editing scene' },
+      unreal:  { id: '463151177836658699', name: 'Unreal Engine', details: 'Editing level', state: 'Compiling shaders' },
+      obs:     { id: '463151177836658699', name: 'OBS Studio', details: 'Recording & Streaming', state: 'Live Scene' },
+      notion:  { id: '463151177836658699', name: 'Notion', details: 'Writing notes', state: 'Planning workspace' },
+      steam:   { id: '463151177836658699', name: 'Steam', details: 'Browsing Library', state: 'Online' }
+    };
+
+    function openQuickApp(key) {
+      if (key === 'spotify' || key === 'youtube' || key === 'netflix') {
+        if (typeof switchTab === 'function') switchTab('streaming');
+        if (typeof selectMediaApp === 'function') selectMediaApp(key);
+        return;
+      }
+      const app = QUICK_APPS[key];
+      if (!app) return;
+      openGameModal({ id: app.id, name: app.name, icon: '' });
+      const dEl = document.getElementById('modalDetails');
+      const sEl = document.getElementById('modalState');
+      if (dEl && !dEl.value) dEl.value = app.details;
+      if (sEl && !sEl.value) sEl.value = app.state;
     }
 
     /* Game Selection Modal */

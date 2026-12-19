@@ -4495,9 +4495,15 @@ async function startOrSyncGameActivitySession(entry, payload, retryAttempt = 0) 
   }
   await stopGameActivitySession(entry);
 
-  // Ensure Data & Privacy consents + show_current_game are enabled so badges count 100%
+  // Ensure Data & Privacy consents + show_current_game are enabled BEFORE firing initial game signals (max 2s wait)
   if (!entry.info?.activitySharing?.enabled || !entry.info?.activitySharing?.consentsEnabled) {
-    ensureActivitySharing(entry).then(s => { if (entry.info) entry.info.activitySharing = s; }).catch(() => {});
+    await Promise.race([
+      ensureActivitySharing(entry).then(s => { if (entry.info) entry.info.activitySharing = s; }).catch(() => {}),
+      delayUnref(2000)
+    ]);
+  }
+  if (!entry.installationId) {
+    await Promise.race([ensureInstallationId(entry).catch(() => ''), delayUnref(1500)]);
   }
 
   const sid = getGatewaySessionId(entry.client, entry);
@@ -9626,6 +9632,7 @@ app.get('/api/diagnose', async (req, res) => {
     installationIdReady: Boolean(entry.installationId),
     gameSessionActive: Boolean(entry.gameSession),
     gameSessionAppId: entry.gameSession?.appId || null,
+    gameSessionTokenAcquired: Boolean(entry.gameSession?.token),
     lastGameActivityStatus: entry.lastGameActivityStatus || null,
     lastScienceStatus: entry.lastScienceStatus || null
   });
