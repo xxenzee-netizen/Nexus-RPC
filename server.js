@@ -5273,22 +5273,12 @@ async function fetchDiscordApp(appId) {
     const r = await fetchWithTimeout(`https://discord.com/api/v9/applications/${id}/rpc`, { headers: { 'User-Agent': BROWSER_UA } }, 6000);
     if (r.ok) {
       const j = await r.json();
-      if (j && j.id) {
-        const gCached = cachedGames.find(x => x.id === String(j.id));
-        const iconHash = j.icon || j.icon_hash || j.cover_image || j.cover_image_hash || (gCached && (gCached.iconHash || gCached.coverHash)) || '';
-        const iconUrl = iconHash
-          ? `https://cdn.discordapp.com/app-icons/${j.id}/${iconHash}.png?size=512`
-          : getGameIconFallback(j.id, j.name);
-        info = { id: String(j.id), name: String(j.name || ''), icon: iconUrl };
-      }
+      if (j && j.id) info = { id: String(j.id), name: String(j.name || ''), icon: j.icon ? `https://cdn.discordapp.com/app-icons/${j.id}/${j.icon}.png?size=512` : '' };
     }
   } catch (e) {}
   if (!info) { // not reachable: the detectable list has the same data
     const g = cachedGames.find(x => x.id === id);
-    if (g) {
-      const h = g.iconHash || g.coverHash || '';
-      info = { id: g.id, name: g.name, icon: h ? `https://cdn.discordapp.com/app-icons/${g.id}/${h}.png?size=512` : getGameIconFallback(g.id, g.name) };
-    }
+    if (g) info = { id: g.id, name: g.name, icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512` : getGameIconFallback(g.id, g.name) };
   }
   if (info && (info.id === '363445589247131668' || normGameName(info.name) === 'roblox')) info.name = 'ROBLOX';
   while (appInfoCache.size >= 250) appInfoCache.delete(appInfoCache.keys().next().value);
@@ -5297,22 +5287,108 @@ async function fetchDiscordApp(appId) {
 }
 
 const normGameName = n => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-// Resolves the real Discord app-icon / cover URL from Discord's detectable applications cache (no third-party icon packs)
+// High-res PNG fallbacks for games whose Discord /applications/detectable entry has no icon_hash
+const GAME_ICON_FALLBACKS = {
+  minecraft: 'https://img.icons8.com/color/256/minecraft-grass-cube.png',
+  fortnite: 'https://img.icons8.com/color/256/fortnite.png',
+  roblox: 'https://img.icons8.com/color/256/roblox.png',
+  worldofwarcraft: 'https://img.icons8.com/color/256/world-of-warcraft.png',
+  hearthstone: 'https://img.icons8.com/color/256/hearthstone.png',
+  heroesofthestorm: 'https://img.icons8.com/color/256/heroes-of-the-storm.png',
+  finalfantasyxivonline: 'https://img.icons8.com/color/256/final-fantasy.png',
+  finalfantasyxiv: 'https://img.icons8.com/color/256/final-fantasy.png'
+};
+const GAME_ICON_FALLBACK_BY_ID = {
+  '363445589247131668': 'https://img.icons8.com/color/256/roblox.png',
+  '1402418696150917221': 'https://img.icons8.com/color/256/minecraft-grass-cube.png',
+  '356875570916753438': 'https://img.icons8.com/color/256/minecraft-grass-cube.png',
+  '1402418703554842694': 'https://img.icons8.com/color/256/fortnite.png'
+};
 function getGameIconFallback(id, name) {
   const cleanId = String(id || '').trim();
+  if (GAME_ICON_FALLBACK_BY_ID[cleanId]) return GAME_ICON_FALLBACK_BY_ID[cleanId];
   const key = normGameName(name);
-  if (cleanId) {
-    const byId = cachedGames.find(x => x.id === cleanId && (x.iconHash || x.coverHash));
-    if (byId) return `https://cdn.discordapp.com/app-icons/${byId.id}/${byId.iconHash || byId.coverHash}.png?size=512`;
-  }
-  if (key) {
-    const byNameIcon = cachedGames.find(x => normGameName(x.name) === key && x.iconHash);
-    if (byNameIcon) return `https://cdn.discordapp.com/app-icons/${byNameIcon.id}/${byNameIcon.iconHash}.png?size=512`;
-    const byNameCover = cachedGames.find(x => normGameName(x.name) === key && x.coverHash);
-    if (byNameCover) return `https://cdn.discordapp.com/app-icons/${byNameCover.id}/${byNameCover.coverHash}.png?size=512`;
-  }
+  if (GAME_ICON_FALLBACKS[key]) return GAME_ICON_FALLBACKS[key];
+  if (key.includes('minecraft')) return GAME_ICON_FALLBACKS.minecraft;
+  if (key.includes('fortnite')) return GAME_ICON_FALLBACKS.fortnite;
+  if (key.includes('roblox')) return GAME_ICON_FALLBACKS.roblox;
   return '';
 }
+/* ---------- Real RPC logo: the picture the game itself sends in its own Rich Presence ----------
+   Every Discord application publishes its Rich Presence art (the same files the real game uses as
+   "large_image"). Discord lists them publicly at /oauth2/applications/:id/assets. We pick the main logo
+   from that list; if a game has none, the normal app icon is used like before. VALORANT is never touched. */
+const NO_RPC_LOGO_IDS = new Set(['700136079562375210', '700136079567675434']); // VALORANT keeps its own logo
+const isValorantGame = (id, name) => NO_RPC_LOGO_IDS.has(String(id || '').trim()) || /^valorant$/i.test(String(name || '').trim());
+const rpcLogoCache = new Map();
+async function fetchAppAssets(appId) {
+  try {
+    const r = await fetchWithTimeout(`https://discord.com/api/v9/oauth2/applications/${appId}/assets`, { headers: { 'User-Agent': BROWSER_UA } }, 6000);
+    if (!r.ok) return null;
+    const j = await r.json();
+    return Array.isArray(j) ? j : null;
+  } catch (e) {
+    return null;
+  }
+}
+function pickRpcLogoAsset(assets, gameName) {
+  const gameKey = normGameName(gameName);
+  const exact = ['logo', 'largelogo', 'logolarge', 'biglogo', 'mainlogo', 'gamelogo', 'large', 'largeimage', 'largeicon', 'icon', 'gameicon', 'appicon', 'main', 'default', 'game', 'big', 'bigicon'];
+  const bad = /(small|mini|tiny|banner|background|bg|wallpaper|splash|cover|screenshot|map|mode|rank|agent|champion|character|status|state|button|badge|party|lobby|menu|queue|loading|idle|afk|dnd|online|offline|ingame|playing|launcher|platform)/;
+  let best = null, bestScore = 0;
+  for (const a of assets) {
+    if (!a || !a.id || !a.name) continue;
+    const raw = String(a.name).toLowerCase();
+    const n = raw.replace(/[^a-z0-9]+/g, '');
+    let score = 0;
+    const exactAt = exact.indexOf(n);
+    if (exactAt >= 0) score = 100 - exactAt;
+    else if (gameKey && (n === gameKey || n === gameKey + 'logo' || n === gameKey + 'icon' || n === 'logo' + gameKey)) score = 90;
+    else if (/logo|icon/.test(n) && !bad.test(n)) score = 60;
+    else if (gameKey && n.includes(gameKey) && !bad.test(n)) score = 50;
+    else if (/^(large|big|main)/.test(n) && !bad.test(n)) score = 40;
+    if (score && bad.test(n) && exactAt < 0) score = Math.min(score, 20);
+    if (score > bestScore) { best = a; bestScore = score; }
+  }
+  if (bestScore >= 40) return best;
+  // no logo-like name: take the first picture that is not obviously a map / rank / banner
+  const plain = assets.filter(a => a && a.id && a.name && !bad.test(String(a.name).toLowerCase().replace(/[^a-z0-9]+/g, '')));
+  return plain.length ? plain[0] : null;
+}
+async function getRealRpcLogo(appId, gameName) {
+  const id = String(appId || '').trim();
+  if (!isDiscordId(id) || id === '463151177836658699' || isValorantGame(id, gameName)) return '';
+  const hit = rpcLogoCache.get(id);
+  if (hit && hit.exp > Date.now()) return hit.url;
+  let url = '';
+  const assets = await fetchAppAssets(id);
+  if (assets) {
+    const best = pickRpcLogoAsset(assets, gameName);
+    if (best) url = `https://cdn.discordapp.com/app-assets/${id}/${best.id}.png?size=512`;
+  }
+  while (rpcLogoCache.size >= 400) rpcLogoCache.delete(rpcLogoCache.keys().next().value);
+  rpcLogoCache.set(id, { url, exp: Date.now() + (assets ? 12 * 3600 * 1000 : 60 * 1000) }); // retry soon if Discord didn't answer
+  return url;
+}
+app.get('/api/rpc-logos', async (req, res) => {
+  const ids = String(req.query.ids || '').split(',').map(x => x.replace(/\D/g, '')).filter(Boolean).slice(0, 40);
+  const names = {};
+  for (const g of cachedGames) if (ids.includes(g.id)) names[g.id] = g.name;
+  const out = {};
+  await Promise.all(ids.map(async id => {
+    const url = await getRealRpcLogo(id, names[id] || '');
+    if (url) out[id] = url;
+  }));
+  res.json({ logos: out });
+});
+app.get('/api/rpc-logo', async (req, res) => {
+  const id = String(req.query.id || '').replace(/\D/g, '');
+  const name = String(req.query.name || '').slice(0, 128);
+  const url = await getRealRpcLogo(id, name);
+  if (!url) return res.status(404).json({ error: 'No real RPC logo found for that game.' });
+  res.json({ id, url });
+});
+
 async function findGameByName(name) {
   const key = normGameName(name);
   if (!key) return null;
@@ -5322,9 +5398,7 @@ async function findGameByName(name) {
   const g = (canonicalId && cachedGames.find(x => x.id === canonicalId))
     || cachedGames.find(x => normGameName(x.name) === key && x.iconHash)
     || cachedGames.find(x => normGameName(x.name) === key);
-  if (!g) return null;
-  const h = g.iconHash || g.coverHash || '';
-  return { id: g.id, name: g.name, icon: h ? `https://cdn.discordapp.com/app-icons/${g.id}/${h}.png?size=512` : getGameIconFallback(g.id, g.name) };
+  return g ? { id: g.id, name: g.name, icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512` : getGameIconFallback(g.id, g.name) } : null;
 }
 
 // Fills in the real Application ID, name and icon of the game before it is sent to Discord
@@ -5343,7 +5417,9 @@ async function resolveGameApp(payload) {
   if (isValApp && (!img || img === '/assets/valorant-rpc.png' || img.startsWith('data:image/png;base64,') || /cdn\.discordapp\.com\/app-icons\//.test(img))) {
     payload.largeImage = await getValorantPublicUrl();
   } else if ((app.icon || getGameIconFallback(app.id, canonicalName)) && (!img || /cdn\.discordapp\.com\/app-icons\//.test(img) || /img\.icons8\.com\//.test(img))) {
-    payload.largeImage = app.icon || getGameIconFallback(app.id, canonicalName);
+    // the game's real Rich Presence logo first, its normal app icon only if it has none
+    const realLogo = await getRealRpcLogo(app.id, canonicalName);
+    payload.largeImage = realLogo || app.icon || getGameIconFallback(app.id, canonicalName);
   }
   if (!String(payload.largeText || '').trim() || normGameName(payload.largeText) === 'roblox') payload.largeText = canonicalName;
   payload._exePath = gameExeById.get(app.id) || (app.id === '363445589247131668' ? 'RobloxPlayerBeta.exe' : '');
@@ -5376,8 +5452,7 @@ async function loadGamesCache() {
         compact.push({
           id: g.id,
           name: displayName,
-          iconHash: g.icon_hash || g.icon || '',
-          coverHash: g.cover_image_hash || g.cover_image || ''
+          iconHash: g.icon_hash || g.icon || ''
         });
       }
       data = null;
@@ -7728,8 +7803,8 @@ app.get('/games', async (req, res) => {
     games: filtered.slice(start, start + limit).map(g => ({
       id: g.id,
       name: g.name,
-      icon: (g.iconHash || g.coverHash)
-        ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash || g.coverHash}.png?size=512`
+      icon: g.iconHash
+        ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=128`
         : getGameIconFallback(g.id, g.name)
     })),
     hasMore: start + limit < filtered.length
