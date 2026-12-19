@@ -2283,8 +2283,8 @@
                     <button type="button" class="status-pill-btn active" id="extraPlat_desktop" title="Desktop" onclick="setExtraDevicePlatform('desktop')">
                       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#f59e0b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
                     </button>
-                    <button type="button" class="status-pill-btn" id="extraPlat_vr" title="VR / Quest" onclick="setExtraDevicePlatform('vr')">
-                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-4.5l-2-2h-3l-2 2H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2z"/></svg>
+                    <button type="button" class="status-pill-btn" id="extraPlat_vr" title="VR / Meta Quest (Green Headset Icon)" onclick="setExtraDevicePlatform('vr')">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="#23a55a" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-4.5l-2-2h-3l-2 2H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2z"/></svg>
                     </button>
                   </div>
                 </div>
@@ -2298,6 +2298,7 @@
                     <input type="text" id="extraStatusText" placeholder="e.g. Chilling 24/7 with Project Nexus" maxlength="128" />
                   </div>
                 </div>
+                <div id="extraStatusLiveHint" style="font-size:11.5px; color:var(--text-muted); margin-bottom:10px;">Active: Online • Desktop</div>
                 <div style="display:flex; gap:10px; flex-wrap:wrap;">
                   <button type="button" id="customStatusUpdateBtn" class="btn-primary" style="flex:1;" onclick="updateExtraCustomStatus()">Update Status</button>
                   <button type="button" id="customStatusToggleBtn" class="btn-sm" onclick="toggleExtraCustomStatus()">Enable Custom Status</button>
@@ -4065,6 +4066,12 @@
       ['android', 'embedded', 'browser', 'desktop', 'vr'].forEach(k => {
         document.getElementById(`extraPlat_${k}`)?.classList.toggle('active', extraDevicePlatform === k);
       });
+      const hint = document.getElementById('extraStatusLiveHint');
+      if (hint) {
+        const modeNames = { online: 'Online', idle: 'Idle', dnd: 'Do Not Disturb', invisible: 'Invisible' };
+        const platNames = { android: 'Mobile', embedded: 'Console', browser: 'Web Browser', desktop: 'Desktop', vr: 'VR / Meta Quest' };
+        hint.textContent = `${extraStatusDirty ? 'Selected' : 'Active'}: ${modeNames[extraStatusMode] || 'Online'} • ${platNames[extraDevicePlatform] || 'Desktop'}${extraStatusDirty ? ' (click Update Status to apply)' : ''}`;
+      }
     }
 
     function setExtraStatusMode(mode) {

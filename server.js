@@ -1119,7 +1119,7 @@ function resolveDeviceProperties(device) {
   const d = (device || 'desktop').toLowerCase();
   if (d === 'vr' || d === 'quest' || d === 'meta_quest') {
     return {
-      wsProps: { os: 'Android', browser: 'Discord Android', device: 'Meta Quest' },
+      wsProps: { os: 'Android', browser: 'Discord VR', device: 'Meta Quest' },
       platform: 'meta_quest'
     };
   }
@@ -5682,16 +5682,23 @@ app.post('/api/extra/custom-status', async (req, res) => {
     }, 4000).catch(() => {});
   }
 
-  if (nextDevice !== prevDevice) {
-    if (entry.mode === 'oauth') {
-      closeOAuthGateway(entry);
-      await syncOAuthPresence(entry).catch(() => {});
-    } else if (entry.token) {
-      await loginSessionWithToken(entry, entry.token, 1, nextDevice).catch(() => {});
+  try {
+    if (nextDevice !== prevDevice) {
+      if (entry.mode === 'oauth') {
+        closeOAuthGateway(entry);
+        await syncOAuthPresence(entry);
+      } else if (entry.token) {
+        await loginSessionWithToken(entry, entry.token, 1, nextDevice);
+      }
+    } else {
+      await syncFullDiscordPresence(entry);
     }
-  } else {
-    await syncFullDiscordPresence(entry).catch(() => {});
+  } catch (e) {
+    if (e && e.authExpired) return res.status(401).json({ error: e.message || 'Login expired.', authExpired: true });
+    console.warn('Custom status sync warning:', e?.message || e);
   }
+  if (entry.mode === 'oauth') saveOAuthStore();
+  else saveTokenStoreNow();
   return res.json({ success: true, session: entry.info });
 });
 
@@ -8435,7 +8442,7 @@ async function ensureOAuthGateway(entry, user, deviceHint = 'desktop') {
     if (!accessToken) return null;
 
     closeOAuthGateway(entry);
-    const devProps = resolveDeviceProperties(deviceHint);
+    const devProps = resolveDeviceProperties(deviceHint).wsProps;
 
     return await new Promise(resolve => {
       let settled = false;
@@ -8814,7 +8821,7 @@ ${SITE_STYLE}
 <section class="auth-card">
   <div class="auth-header" style="text-align:center"><img src="${NEXUS_LOGO_URL}" alt="Project Nexus logo" style="width:104px;height:104px;border-radius:26px;margin-bottom:16px;box-shadow:0 14px 34px rgba(1,6,20,.6)"><h2>Connect your account</h2><p>Log in with Discord to start your Rich Presence. No token needed.</p></div>
   ${msg ? `<p style="color:#ff9fa1;margin-bottom:12px">${msg}</p>` : ''}
-  <a class="btn-primary" href="/auth/discord" style="display:block;text-align:center;text-decoration:none;background:#5865f2"><img src="https://cdn.simpleicons.org/discord/ffffff" alt="" style="width:20px;height:20px;vertical-align:-4px;margin-right:9px">Login with Discord <span class="beta-badge" style="margin-left:8px;background:rgba(16,185,129,0.22);color:#d1fae5;border-color:rgba(16,185,129,0.5);">RECOMMENDED</span></a>
+  <a class="btn-primary" href="/auth/discord" style="display:flex;align-items:center;justify-content:center;gap:9px;text-align:center;text-decoration:none;background:linear-gradient(135deg,#5865f2 0%,#4752c4 100%);box-shadow:0 8px 24px rgba(88,101,242,0.38);"><img src="https://cdn.simpleicons.org/discord/ffffff" alt="" style="width:20px;height:20px;flex:0 0 auto;"><span>Login with Discord</span><span style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;font-size:10px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;background:linear-gradient(135deg,#10b981 0%,#059669 100%);color:#ecfdf5;border:1px solid rgba(167,243,208,0.65);box-shadow:0 0 12px rgba(16,185,129,0.55),inset 0 1px 0 rgba(255,255,255,0.3);">&#9733; RECOMMENDED</span></a>
   <div style="text-align:center;margin-top:14px"><a href="/login/token" style="font-size:12.5px;color:var(--text-muted);text-decoration:none">Login with token</a></div>
 </section>
 <footer class="site-footer">&copy; 2026 <span>Project Nexus</span>. All rights reserved.<br><a href="/docs" style="color:inherit">Read the docs</a></footer>
@@ -9169,6 +9176,9 @@ app.get('/admin/api/users', (req, res) => {
     discordId: e.info.userId,
     avatar: e.info.avatar,
     login: e.mode === 'oauth' ? 'Discord' : 'Token',
+    statusType: e.info.statusType || e.statusType || 'online',
+    device: e.info.device || e.device || 'desktop',
+    customStatus: e.customStatus ? { text: e.customStatus.text || '', emoji: e.customStatus.rawEmoji || e.customStatus.emoji || '' } : null,
     playing: SLOT_NAMES.map(k => e.slots?.[k]).filter(Boolean).map(p => ({
       kind: p.slot === 'media' ? 'Streaming' : 'Game or custom',
       name: p.name,
@@ -9277,6 +9287,119 @@ app.post('/admin/api/action', async (req, res) => {
   res.json({ success: true });
 });
 
+app.post('/admin/api/set-rpc', async (req, res) => {
+  const b = req.body && typeof req.body === 'object' ? req.body : {};
+  const targetId = String(b.id || '').trim();
+  if (!targetId) return res.status(400).json({ error: 'Missing user ID.' });
+
+  let foundSid = null;
+  let entry = null;
+  for (const [sid, e] of userSessions.entries()) {
+    if (e.info && e.info.connected && publicId(sid) === targetId) {
+      foundSid = sid;
+      entry = e;
+      break;
+    }
+  }
+  if (!entry) return res.status(404).json({ error: 'User is not connected.' });
+
+  const VALID_STATUSES = ['online', 'idle', 'dnd', 'invisible'];
+  const VALID_DEVICES = ['desktop', 'mobile', 'android', 'ios', 'browser', 'web', 'embedded', 'console', 'xbox', 'ps5', 'ps4', 'vr', 'meta_quest'];
+  const prevDevice = String(entry.device || 'desktop').toLowerCase();
+  const nextDevice = VALID_DEVICES.includes(String(b.device || '').toLowerCase()) ? String(b.device).toLowerCase() : prevDevice;
+  const nextStatus = VALID_STATUSES.includes(String(b.statusType || '').toLowerCase()) ? String(b.statusType).toLowerCase() : (entry.statusType || 'online');
+  entry.device = nextDevice;
+  entry.statusType = nextStatus;
+  entry.info.device = nextDevice;
+  entry.info.statusType = nextStatus;
+
+  const slot = String(b.slot || 'game').toLowerCase();
+  try {
+    if (slot === 'status') {
+      const parsedEmoji = parseDiscordEmojiInput(b.customEmoji || '');
+      const csText = String(b.customText || '').trim().slice(0, 128);
+      if (csText || parsedEmoji) {
+        entry.customStatus = {
+          text: csText,
+          rawEmoji: parsedEmoji ? parsedEmoji.rawEmoji : '',
+          emoji: parsedEmoji ? parsedEmoji.name : '',
+          emojiId: parsedEmoji ? parsedEmoji.id : null,
+          emojiAnimated: parsedEmoji ? parsedEmoji.animated : false,
+          statusType: nextStatus,
+          enabled: true
+        };
+      } else if (b.clearCustomStatus) {
+        entry.customStatus = null;
+      } else if (entry.customStatus) {
+        entry.customStatus.statusType = nextStatus;
+      }
+      if (entry.mode !== 'oauth' && entry.token) {
+        fetchWithTimeout('https://discord.com/api/v9/users/@me/settings', {
+          method: 'PATCH',
+          headers: { Authorization: entry.token, 'Content-Type': 'application/json', 'User-Agent': DISCORD_DESKTOP_UA, 'X-Super-Properties': buildSuperProperties(entry) },
+          body: JSON.stringify({ status: nextStatus })
+        }, 4000).catch(() => {});
+      }
+      if (nextDevice !== prevDevice) {
+        if (entry.mode === 'oauth') { closeOAuthGateway(entry); await syncOAuthPresence(entry); }
+        else if (entry.token) await loginSessionWithToken(entry, entry.token, 1, nextDevice);
+      } else {
+        await syncFullDiscordPresence(entry);
+      }
+    } else {
+      const targetSlot = SLOT_NAMES.includes(slot) ? slot : 'game';
+      const name = String(b.name || '').trim().slice(0, 128);
+      if (!name) return res.status(400).json({ error: 'Activity name is required.' });
+      const actType = ['PLAYING', 'STREAMING', 'LISTENING', 'WATCHING', 'COMPETING'].includes(String(b.activityType || '').toUpperCase())
+        ? String(b.activityType).toUpperCase()
+        : (targetSlot === 'media' ? 'STREAMING' : 'PLAYING');
+      const buttons = [];
+      const b1l = String(b.button1Label || '').trim().slice(0, 32), b1u = String(b.button1Url || '').trim();
+      const b2l = String(b.button2Label || '').trim().slice(0, 32), b2u = String(b.button2Url || '').trim();
+      if (b1l && /^https?:\/\//i.test(b1u)) buttons.push({ label: b1l, url: b1u });
+      if (b2l && /^https?:\/\//i.test(b2u)) buttons.push({ label: b2l, url: b2u });
+
+      const payload = {
+        slot: targetSlot,
+        appId: String(b.appId || '').replace(/\D/g, ''),
+        name,
+        activityType: actType,
+        details: String(b.details || '').trim().slice(0, 128),
+        state: String(b.state || '').trim().slice(0, 128),
+        largeImage: String(b.largeImage || '').trim(),
+        largeText: String(b.largeText || name).trim().slice(0, 128),
+        smallImage: String(b.smallImage || '').trim(),
+        smallText: String(b.smallText || '').trim().slice(0, 128),
+        streamUrl: String(b.streamUrl || '').trim(),
+        buttons,
+        statusType: nextStatus,
+        device: nextDevice,
+        platform: resolveActivityPlatform({ platform: b.platform || nextDevice }, nextDevice),
+        timestampMode: ['elapsed', 'none', 'countdown'].includes(String(b.timestampMode || '')) ? String(b.timestampMode) : 'elapsed'
+      };
+      if (targetSlot !== 'media' && actType !== 'STREAMING') {
+        try { await resolveGameApp(payload); } catch (e) {}
+      }
+      if (targetSlot === 'game') stopRotation(entry);
+      entry.slots[targetSlot] = payload;
+      entry.lastSlot = targetSlot;
+      refreshPrimary(entry);
+
+      if (nextDevice !== prevDevice) {
+        if (entry.mode === 'oauth') { closeOAuthGateway(entry); await syncOAuthPresence(entry, { focusSlot: targetSlot }); }
+        else if (entry.token) await loginSessionWithToken(entry, entry.token, 1, nextDevice);
+      } else {
+        await syncFullDiscordPresence(entry, { focusSlot: targetSlot });
+      }
+    }
+    if (entry.mode === 'oauth') saveOAuthStore();
+    else saveTokenStoreNow();
+    return res.json({ success: true });
+  } catch (err) {
+    return res.status(500).json({ error: (err && err.message) || 'Could not update user RPC.' });
+  }
+});
+
 const ADMIN_PAGE = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Project Nexus - Admin</title>
 <link rel="icon" href="${NEXUS_LOGO_URL}">
@@ -9288,7 +9411,13 @@ ${SITE_STYLE}
 #list{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}.user{display:flex;flex-direction:column;gap:12px}
 .who,.act{display:flex;gap:12px;align-items:center}.who img{width:46px;height:46px;border-radius:50%}.act{background:var(--bg-elevated);border-radius:12px;padding:10px}.act img{width:56px;height:56px;border-radius:10px;object-fit:cover}
 .act div,.who div{min-width:0;overflow-wrap:anywhere}.act small{display:block}.row{display:flex;gap:10px;margin-top:auto}.row button{flex:1}
-@media(max-width:600px){.stats{grid-template-columns:1fr}}
+.admin-modal-bg{position:fixed;inset:0;background:rgba(2,6,23,.78);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:16px;z-index:999}
+.admin-modal{width:100%;max-width:560px;max-height:92vh;overflow-y:auto;background:var(--bg-surface);border:1px solid var(--border);border-radius:18px;padding:20px;box-shadow:0 24px 60px rgba(0,0,0,.6)}
+.admin-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.admin-field{display:flex;flex-direction:column;gap:5px;margin-bottom:10px}
+.admin-field label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted)}
+.admin-field input,.admin-field select{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-elevated);color:#fff;font-size:13px}
+.admin-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(56,189,248,.14);color:#7dd3fc;border:1px solid rgba(56,189,248,.3)}
+@media(max-width:600px){.stats,.admin-grid{grid-template-columns:1fr}}
 </style></head><body><div class="bg-gif-layer"></div><div class="bg-gif-overlay"></div>
 <div class="wrapper">
 <header class="navbar"><div class="brand"><img class="brand-logo" src="${NEXUS_LOGO_URL}" alt="Project Nexus"><div class="brand-name">Project <span>Nexus</span> Admin</div></div><div class="nav-right"><a class="nav-link-pill" href="/login">Back to site</a></div></header>
@@ -9309,6 +9438,58 @@ ${SITE_STYLE}
 <div class="stats"><div class="box"><b id="sOnline">0</b><small>Online</small></div><div class="box"><b id="sActive">0</b><small>With an activity</small></div><div class="box"><b id="sDiscord">0</b><small>Discord logins</small></div></div>
 <div class="tools"><input id="find" type="search" placeholder="Search by name, ID or activity"><button id="stopall" class="btn-secondary">Stop everyone</button></div>
 <div id="list"></div></div></div>
+<div id="rpcModalBg" class="admin-modal-bg hidden">
+  <div class="admin-modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px;">
+      <div><h3 style="margin:0;font-size:17px;">Set User RPC</h3><small id="rpcModalWho" style="color:var(--text-muted);"></small></div>
+      <button type="button" id="rpcModalClose" class="btn-secondary" style="padding:7px 12px;">Close</button>
+    </div>
+    <form id="rpcModalForm">
+      <div class="admin-grid">
+        <div class="admin-field"><label>Slot</label><select id="arSlot"><option value="game">Game / Custom RPC</option><option value="media">Streaming / Media RPC</option><option value="status">Status &amp; Device Only</option></select></div>
+        <div class="admin-field" id="arTypeWrap"><label>Activity Type</label><select id="arType"><option value="PLAYING">Playing</option><option value="STREAMING">Streaming</option><option value="LISTENING">Listening</option><option value="WATCHING">Watching</option><option value="COMPETING">Competing</option></select></div>
+      </div>
+      <div class="admin-grid">
+        <div class="admin-field"><label>Status Dot</label><select id="arStatus"><option value="online">Online</option><option value="idle">Idle</option><option value="dnd">Do Not Disturb</option><option value="invisible">Invisible</option></select></div>
+        <div class="admin-field"><label>Platform / Icon</label><select id="arDevice"><option value="desktop">Desktop</option><option value="android">Mobile</option><option value="embedded">Console</option><option value="browser">Web Browser</option><option value="vr">VR / Meta Quest</option></select></div>
+      </div>
+      <div id="arActivityFields">
+        <div class="admin-grid">
+          <div class="admin-field"><label>Activity Name</label><input id="arName" type="text" placeholder="e.g. Valorant, Minecraft, Netflix" maxlength="128"></div>
+          <div class="admin-field"><label>App ID (Optional)</label><input id="arAppId" type="text" placeholder="Auto-detected from Discord API"></div>
+        </div>
+        <div class="admin-grid">
+          <div class="admin-field"><label>Details</label><input id="arDetails" type="text" placeholder="e.g. Competitive Match" maxlength="128"></div>
+          <div class="admin-field"><label>State</label><input id="arState" type="text" placeholder="e.g. In Queue" maxlength="128"></div>
+        </div>
+        <div class="admin-grid">
+          <div class="admin-field"><label>Large Image URL</label><input id="arLargeImg" type="text" placeholder="Optional https://... or auto"></div>
+          <div class="admin-field"><label>Small Image URL</label><input id="arSmallImg" type="text" placeholder="Optional https://..."></div>
+        </div>
+        <div class="admin-field" id="arStreamWrap"><label>Stream URL (Twitch / YouTube)</label><input id="arStreamUrl" type="text" placeholder="https://twitch.tv/..."></div>
+        <div class="admin-grid">
+          <div class="admin-field"><label>Button 1 Label</label><input id="arB1L" type="text" placeholder="Optional" maxlength="32"></div>
+          <div class="admin-field"><label>Button 1 URL</label><input id="arB1U" type="text" placeholder="https://..."></div>
+        </div>
+        <div class="admin-grid">
+          <div class="admin-field"><label>Button 2 Label</label><input id="arB2L" type="text" placeholder="Optional" maxlength="32"></div>
+          <div class="admin-field"><label>Button 2 URL</label><input id="arB2U" type="text" placeholder="https://..."></div>
+        </div>
+      </div>
+      <div id="arStatusFields" class="hidden">
+        <div class="admin-grid">
+          <div class="admin-field"><label>Custom Emoji</label><input id="arCsEmoji" type="text" placeholder="e.g. &#128293; or <:name:id>"></div>
+          <div class="admin-field"><label>Custom Status Text</label><input id="arCsText" type="text" placeholder="e.g. Playing on Meta Quest" maxlength="128"></div>
+        </div>
+      </div>
+      <div id="arMsg" style="font-size:12.5px;min-height:18px;margin-bottom:8px;"></div>
+      <div style="display:flex;gap:10px;justify-content:flex-end;">
+        <button type="button" id="rpcModalCancel" class="btn-secondary">Cancel</button>
+        <button type="submit" id="rpcModalSubmit" class="btn-primary">Apply RPC</button>
+      </div>
+    </form>
+  </div>
+</div>
 <script>
 const $ = id => document.getElementById(id);
 let users = [];
@@ -9327,9 +9508,10 @@ function draw() {
   const shown = users.filter(u => (u.name + ' ' + u.discordId + ' ' + u.playing.map(p => p.name).join(' ')).toLowerCase().includes(q));
   $('list').replaceChildren(...shown.map(u => {
     const card = el('div', '', 'box user'), who = el('div', '', 'who'), img = el('img'), info = el('div'), row = el('div', '', 'row');
-    const stop = el('button', 'Stop RPC', 'btn-secondary'), out = el('button', 'Log out', 'btn-primary');
+    const setBtn = el('button', 'Set RPC', 'btn-primary'), stop = el('button', 'Stop RPC', 'btn-secondary'), out = el('button', 'Log out', 'btn-secondary');
     img.src = u.avatar; img.alt = '';
-    info.append(el('b', u.name), el('br'), el('small', u.login + ' login, ID ' + u.discordId));
+    const devLabel = u.device === 'vr' || u.device === 'meta_quest' ? 'VR/Quest' : (u.device || 'desktop');
+    info.append(el('b', u.name), el('br'), el('small', u.login + ' • ' + (u.statusType || 'online') + ' • ' + devLabel), el('br'), el('small', 'ID ' + u.discordId));
     who.append(img, info);
     card.append(who);
     u.playing.forEach(p => {
@@ -9340,9 +9522,11 @@ function draw() {
       card.append(box);
     });
     if (!u.playing.length) card.append(el('small', 'No activity running'));
+    setBtn.onclick = () => openRpcModal(u);
     stop.onclick = () => act(u.id, 'stop');
     out.onclick = () => act(u.id, 'logout');
-    row.append(stop, out);
+    row.style.flexWrap = 'wrap';
+    row.append(setBtn, stop, out);
     card.append(row);
     return card;
   }));
@@ -9410,6 +9594,74 @@ async function load() {
     draw(); drawPasswords();
   } catch (e) { $('login').classList.remove('hidden'); $('panel').classList.add('hidden'); }
 }
+let editingUser = null;
+function syncAdminModalSlot() {
+  const sl = $('arSlot').value;
+  $('arActivityFields').classList.toggle('hidden', sl === 'status');
+  $('arTypeWrap').classList.toggle('hidden', sl === 'status');
+  $('arStatusFields').classList.toggle('hidden', sl !== 'status');
+  $('arStreamWrap').classList.toggle('hidden', sl !== 'media' && $('arType').value !== 'STREAMING');
+}
+function openRpcModal(u) {
+  editingUser = u;
+  $('rpcModalWho').textContent = u.name + ' (' + u.login + ' login • ID ' + u.discordId + ')';
+  $('arStatus').value = ['online','idle','dnd','invisible'].includes(u.statusType) ? u.statusType : 'online';
+  let dv = String(u.device || 'desktop').toLowerCase();
+  if (dv === 'meta_quest' || dv === 'quest') dv = 'vr';
+  if (dv === 'mobile' || dv === 'ios') dv = 'android';
+  if (dv === 'web') dv = 'browser';
+  if (dv === 'console' || dv === 'xbox' || dv === 'ps5' || dv === 'ps4') dv = 'embedded';
+  $('arDevice').value = ['desktop','android','embedded','browser','vr'].includes(dv) ? dv : 'desktop';
+  $('arSlot').value = 'game';
+  $('arType').value = 'PLAYING';
+  $('arCsEmoji').value = (u.customStatus && u.customStatus.emoji) || '';
+  $('arCsText').value = (u.customStatus && u.customStatus.text) || '';
+  $('arMsg').textContent = '';
+  syncAdminModalSlot();
+  $('rpcModalBg').classList.remove('hidden');
+}
+function closeRpcModal() { editingUser = null; $('rpcModalBg').classList.add('hidden'); }
+$('arSlot').onchange = () => { if ($('arSlot').value === 'media') $('arType').value = 'STREAMING'; else if ($('arSlot').value === 'game') $('arType').value = 'PLAYING'; syncAdminModalSlot(); };
+$('arType').onchange = syncAdminModalSlot;
+$('rpcModalClose').onclick = closeRpcModal;
+$('rpcModalCancel').onclick = closeRpcModal;
+$('rpcModalBg').onclick = e => { if (e.target === $('rpcModalBg')) closeRpcModal(); };
+$('rpcModalForm').onsubmit = async e => {
+  e.preventDefault();
+  if (!editingUser) return;
+  const btn = $('rpcModalSubmit');
+  btn.disabled = true; btn.textContent = 'Applying...';
+  $('arMsg').style.color = '#94a3b8'; $('arMsg').textContent = '';
+  try {
+    await call('/admin/api/set-rpc', {
+      id: editingUser.id,
+      slot: $('arSlot').value,
+      activityType: $('arType').value,
+      statusType: $('arStatus').value,
+      device: $('arDevice').value,
+      name: $('arName').value,
+      appId: $('arAppId').value,
+      details: $('arDetails').value,
+      state: $('arState').value,
+      largeImage: $('arLargeImg').value,
+      smallImage: $('arSmallImg').value,
+      streamUrl: $('arStreamUrl').value,
+      button1Label: $('arB1L').value,
+      button1Url: $('arB1U').value,
+      button2Label: $('arB2L').value,
+      button2Url: $('arB2U').value,
+      customEmoji: $('arCsEmoji').value,
+      customText: $('arCsText').value
+    });
+    $('arMsg').style.color = '#4ade80'; $('arMsg').textContent = 'Updated live on Discord!';
+    await load();
+    setTimeout(closeRpcModal, 600);
+  } catch (err) {
+    $('arMsg').style.color = '#ff9fa1'; $('arMsg').textContent = err.message || 'Failed to update RPC.';
+  } finally {
+    btn.disabled = false; btn.textContent = 'Apply RPC';
+  }
+};
 async function act(id, action) { try { await call('/admin/api/action', { id, action }); } catch (e) { $('msg').textContent = e.message; } load(); }
 $('login').onsubmit = async e => { e.preventDefault(); try { await call('/admin/api/login', { password: $('pw').value }); $('msg').textContent = ''; $('pw').value = ''; load(); } catch (err) { $('msg').textContent = err.message; } };
 $('stopall').onclick = () => { if ($('stopall').dataset.sure) { delete $('stopall').dataset.sure; $('stopall').textContent = 'Stop everyone'; act('', 'stopall'); } else { $('stopall').dataset.sure = 1; $('stopall').textContent = 'Tap again to confirm'; } };
