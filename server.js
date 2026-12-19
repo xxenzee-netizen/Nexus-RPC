@@ -1337,7 +1337,10 @@ async function buildRichPresence(client, payload, fallbackDevice, token = '', op
   // A real game sends NO picture of its own: Discord draws the game's icon itself and opens the game profile
   // on click, exactly like a game Discord detected on your PC. Only a custom picture you chose is sent.
   const ownIcon = isOwnAppIcon(payload);
-  const rawLarge = ownIcon ? '' : sanitizeImageInput(payload.largeImage);
+  // Keep the game's real square app-icon URL so Discord shows the crisp full-color icon instead of the white wordmark
+  const rawLarge = ownIcon
+    ? (discordCdnToMp(String(payload.largeImage)) || sanitizeImageInput(payload.largeImage))
+    : sanitizeImageInput(payload.largeImage);
   const largeInvalid = Boolean(!ownIcon && String(payload.largeImage || '').trim() && !rawLarge);
   const rawSmall = sanitizeImageInput(payload.smallImage);
 
@@ -8219,10 +8222,9 @@ async function buildOAuthActivity(payload, userId, opts = {}) {
   let type = typeMap[String(payload.activityType || 'PLAYING').toUpperCase()];
   if (type === undefined) type = 0;
 
-  const rawOAuthPreAppId = isDiscordId(payload.appId) ? String(payload.appId).trim() : '';
-  const hasNativeOAuthGameApp = Boolean(opts.forGateway && payload.mediaKind !== 'spotify' && rawOAuthPreAppId && rawOAuthPreAppId !== '463151177836658699' && rawOAuthPreAppId !== DISCORD_CLIENT_ID);
+  // Keep the game's real square app-icon via mp: path so Discord shows the full-color logo instead of the white wordmark
   let large = isOwnAppIcon(payload)
-    ? (hasNativeOAuthGameApp ? '' : (discordCdnToMp(String(payload.largeImage)) || sanitizeImageInput(payload.largeImage)))
+    ? (discordCdnToMp(String(payload.largeImage)) || sanitizeImageInput(payload.largeImage))
     : sanitizeImageInput(payload.largeImage);
   // Spotify: Spotify's own cover and the real song length, like the real card
   if (payload.mediaKind === 'spotify') {
