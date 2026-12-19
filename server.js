@@ -5278,7 +5278,7 @@ async function fetchDiscordApp(appId) {
   } catch (e) {}
   if (!info) { // not reachable: the detectable list has the same data
     const g = cachedGames.find(x => x.id === id);
-    if (g) info = { id: g.id, name: g.name, icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512` : '' };
+    if (g) info = { id: g.id, name: g.name, icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512` : getGameIconFallback(g.id, g.name) };
   }
   if (info && (info.id === '363445589247131668' || normGameName(info.name) === 'roblox')) info.name = 'ROBLOX';
   while (appInfoCache.size >= 250) appInfoCache.delete(appInfoCache.keys().next().value);
@@ -5287,6 +5287,33 @@ async function fetchDiscordApp(appId) {
 }
 
 const normGameName = n => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+// High-res PNG fallbacks for games whose Discord /applications/detectable entry has no icon_hash
+const GAME_ICON_FALLBACKS = {
+  minecraft: 'https://img.icons8.com/color/256/minecraft-grass-cube.png',
+  fortnite: 'https://img.icons8.com/color/256/fortnite.png',
+  roblox: 'https://img.icons8.com/color/256/roblox.png',
+  worldofwarcraft: 'https://img.icons8.com/color/256/world-of-warcraft.png',
+  hearthstone: 'https://img.icons8.com/color/256/hearthstone.png',
+  heroesofthestorm: 'https://img.icons8.com/color/256/heroes-of-the-storm.png',
+  finalfantasyxivonline: 'https://img.icons8.com/color/256/final-fantasy.png',
+  finalfantasyxiv: 'https://img.icons8.com/color/256/final-fantasy.png'
+};
+const GAME_ICON_FALLBACK_BY_ID = {
+  '363445589247131668': 'https://img.icons8.com/color/256/roblox.png',
+  '1402418696150917221': 'https://img.icons8.com/color/256/minecraft-grass-cube.png',
+  '356875570916753438': 'https://img.icons8.com/color/256/minecraft-grass-cube.png',
+  '1402418703554842694': 'https://img.icons8.com/color/256/fortnite.png'
+};
+function getGameIconFallback(id, name) {
+  const cleanId = String(id || '').trim();
+  if (GAME_ICON_FALLBACK_BY_ID[cleanId]) return GAME_ICON_FALLBACK_BY_ID[cleanId];
+  const key = normGameName(name);
+  if (GAME_ICON_FALLBACKS[key]) return GAME_ICON_FALLBACKS[key];
+  if (key.includes('minecraft')) return GAME_ICON_FALLBACKS.minecraft;
+  if (key.includes('fortnite')) return GAME_ICON_FALLBACKS.fortnite;
+  if (key.includes('roblox')) return GAME_ICON_FALLBACKS.roblox;
+  return '';
+}
 async function findGameByName(name) {
   const key = normGameName(name);
   if (!key) return null;
@@ -5296,7 +5323,7 @@ async function findGameByName(name) {
   const g = (canonicalId && cachedGames.find(x => x.id === canonicalId))
     || cachedGames.find(x => normGameName(x.name) === key && x.iconHash)
     || cachedGames.find(x => normGameName(x.name) === key);
-  return g ? { id: g.id, name: g.name, icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512` : '' } : null;
+  return g ? { id: g.id, name: g.name, icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512` : getGameIconFallback(g.id, g.name) } : null;
 }
 
 // Fills in the real Application ID, name and icon of the game before it is sent to Discord
@@ -5314,8 +5341,8 @@ async function resolveGameApp(payload) {
   const isValApp = app.id === VALORANT_APP_ID || /^valorant$/i.test(canonicalName || '');
   if (isValApp && (!img || img === '/assets/valorant-rpc.png' || img.startsWith('data:image/png;base64,') || /cdn\.discordapp\.com\/app-icons\//.test(img))) {
     payload.largeImage = await getValorantPublicUrl();
-  } else if (app.icon && (!img || /cdn\.discordapp\.com\/app-icons\//.test(img))) {
-    payload.largeImage = app.icon;
+  } else if ((app.icon || getGameIconFallback(app.id, canonicalName)) && (!img || /cdn\.discordapp\.com\/app-icons\//.test(img))) {
+    payload.largeImage = app.icon || getGameIconFallback(app.id, canonicalName);
   }
   if (!String(payload.largeText || '').trim() || normGameName(payload.largeText) === 'roblox') payload.largeText = canonicalName;
   payload._exePath = gameExeById.get(app.id) || (app.id === '363445589247131668' ? 'RobloxPlayerBeta.exe' : '');
@@ -7699,7 +7726,9 @@ app.get('/games', async (req, res) => {
     games: filtered.slice(start, start + limit).map(g => ({
       id: g.id,
       name: g.name,
-      icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=128` : ''
+      icon: g.iconHash
+        ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=128`
+        : getGameIconFallback(g.id, g.name)
     })),
     hasMore: start + limit < filtered.length
   });
