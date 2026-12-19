@@ -1853,6 +1853,13 @@ const MEDIA_CONFIG = {
 const NETFLIX_LOGO_URL = 'https://www.google.com/s2/favicons?domain=netflix.com&sz=128';
 const CRUNCHYROLL_LOGO_URL = 'https://www.crunchyroll.com/build/assets/img/favicons/apple-touch-icon.png';
 const YOUTUBE_LOGO_URL = 'https://www.google.com/s2/favicons?domain=youtube.com&sz=128';
+function getCachedDiscordIcon(appId, fallbackUrl) {
+  try {
+    const hit = typeof appInfoCache !== 'undefined' && appInfoCache.get(String(appId || '').trim());
+    if (hit && hit.info && hit.info.icon) return hit.info.icon;
+  } catch (e) {}
+  return fallbackUrl;
+}
 const MEDIA_END_MODES = ['restart', 'stop', 'next', 'random', 'none'];
 const clipText = (v, n) => String(v == null ? '' : v).slice(0, n);
 
@@ -1946,7 +1953,7 @@ function buildMediaPayload(spec) {
     device: clipText(spec.device || 'desktop', 12),
     largeImage: item.icon,
     largeText: hover || title,
-    smallImage: kind === 'netflix' ? NETFLIX_LOGO_URL : kind === 'youtube' ? YOUTUBE_LOGO_URL : '',
+    smallImage: kind === 'netflix' ? getCachedDiscordIcon(MEDIA_CONFIG.netflix.appId, NETFLIX_LOGO_URL) : kind === 'youtube' ? getCachedDiscordIcon(MEDIA_CONFIG.youtube.appId, YOUTUBE_LOGO_URL) : '',
     smallText: kind === 'netflix' ? 'Netflix' : kind === 'youtube' ? 'YouTube' : '',
     timestampMode: duration > 0 ? 'progress' : 'now',
     // Spotify + Crunchyroll show a progress bar (start + end). Netflix + YouTube send only the start time, so
@@ -5274,12 +5281,22 @@ async function fetchDiscordApp(appId) {
     const r = await fetchWithTimeout(`https://discord.com/api/v9/applications/${id}/rpc`, { headers: { 'User-Agent': BROWSER_UA } }, 6000);
     if (r.ok) {
       const j = await r.json();
-      if (j && j.id) info = { id: String(j.id), name: String(j.name || ''), icon: j.icon ? `https://cdn.discordapp.com/app-icons/${j.id}/${j.icon}.png?size=512` : '' };
+      if (j && j.id) {
+        const iconHash = j.icon || '';
+        if (iconHash) {
+          const cached = cachedGames.find(x => x.id === String(j.id));
+          if (cached && cached.iconHash !== iconHash) cached.iconHash = iconHash;
+        }
+        info = { id: String(j.id), name: String(j.name || ''), iconHash, icon: iconHash ? `https://cdn.discordapp.com/app-icons/${j.id}/${iconHash}.png?size=512` : '' };
+      }
     }
   } catch (e) {}
+  const g = cachedGames.find(x => x.id === id);
   if (!info) { // not reachable: the detectable list has the same data
-    const g = cachedGames.find(x => x.id === id);
-    if (g) info = { id: g.id, name: g.name, icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512` : '' };
+    if (g) info = { id: g.id, name: g.name, iconHash: g.iconHash || '', icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512` : '' };
+  } else if (!info.icon && g && g.iconHash) {
+    info.iconHash = g.iconHash;
+    info.icon = `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512`;
   }
   if (info && (info.id === '363445589247131668' || normGameName(info.name) === 'roblox')) info.name = 'ROBLOX';
   while (appInfoCache.size >= 250) appInfoCache.delete(appInfoCache.keys().next().value);
@@ -5297,7 +5314,10 @@ async function findGameByName(name) {
   const g = (canonicalId && cachedGames.find(x => x.id === canonicalId))
     || cachedGames.find(x => normGameName(x.name) === key && x.iconHash)
     || cachedGames.find(x => normGameName(x.name) === key);
-  return g ? { id: g.id, name: g.name, icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512` : '' } : null;
+  if (!g) return null;
+  const live = await fetchDiscordApp(g.id).catch(() => null);
+  if (live && live.icon) return live;
+  return { id: g.id, name: g.name, iconHash: g.iconHash || '', icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=512` : '' };
 }
 
 // Fills in the real Application ID, name and icon of the game before it is sent to Discord
@@ -5356,6 +5376,7 @@ async function loadGamesCache() {
       data = null;
       compact.sort((a, b) => popularRank(a.name) - popularRank(b.name));
       cachedGames = compact;
+      Object.values(MEDIA_CONFIG).forEach(cfg => { if (cfg && cfg.appId) fetchDiscordApp(cfg.appId).catch(() => {}); });
       if (typeof global.gc === 'function') { try { global.gc(); } catch (e) {} }
     } catch (err) {}
     if (!cachedGames.length) { const t = setTimeout(loadGamesCache, 60000); if (t.unref) t.unref(); }
@@ -5376,6 +5397,23 @@ app.get('/api/app-lookup', async (req, res) => {
   const found = (isDiscordId(id) && await fetchDiscordApp(id)) || (name && await findGameByName(name)) || null;
   if (!found) return res.status(404).json({ error: 'No Discord application found.' });
   res.json(found);
+});
+
+// Redirect directly to a Discord application's live RPC icon (keeps Valorant logo untouched)
+app.get('/api/app-icon/:id', async (req, res) => {
+  const id = String(req.params.id || '').replace(/\D/g, '');
+  if (!isDiscordId(id)) return res.status(400).end();
+  if (id === VALORANT_APP_ID) {
+    res.set('Cache-Control', 'public, max-age=86400');
+    return res.redirect(302, '/assets/valorant-rpc.png');
+  }
+  const reqSize = parseInt(req.query.size, 10);
+  const size = [64, 128, 256, 512, 1024].includes(reqSize) ? reqSize : 256;
+  const info = await fetchDiscordApp(id);
+  if (!info || !info.icon) return res.status(404).end();
+  const iconUrl = info.icon.replace(/\?size=\d+$/, '') + `?size=${size}`;
+  res.set('Cache-Control', 'public, max-age=3600');
+  return res.redirect(302, iconUrl);
 });
 
 const catalogCache = new Map();
@@ -7701,7 +7739,7 @@ app.get('/games', async (req, res) => {
     games: filtered.slice(start, start + limit).map(g => ({
       id: g.id,
       name: g.name,
-      icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=128` : ''
+      icon: g.iconHash ? `https://cdn.discordapp.com/app-icons/${g.id}/${g.iconHash}.png?size=128` : `/api/app-icon/${g.id}?size=128`
     })),
     hasMore: start + limit < filtered.length
   });

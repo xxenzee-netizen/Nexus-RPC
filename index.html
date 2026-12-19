@@ -2226,11 +2226,11 @@
             <div style="margin-top:16px; padding:16px; border-radius:16px; background:rgba(15,23,42,0.55); border:1px solid var(--border);">
               <div style="font-size:15px; font-weight:700; color:#fff; margin-bottom:12px;">Apps</div>
               <div id="quickAppsGrid" style="display:flex; flex-wrap:wrap; gap:8px;">
-                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('vscode')"><img src="https://www.google.com/s2/favicons?domain=code.visualstudio.com&sz=128" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>VS Code</span></button>
-                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('cursor')"><img src="https://www.google.com/s2/favicons?domain=cursor.com&sz=128" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>Cursor</span></button>
-                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('github')"><img src="https://www.google.com/s2/favicons?domain=github.com&sz=128" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>GitHub</span></button>
-                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('figma')"><img src="https://www.google.com/s2/favicons?domain=figma.com&sz=128" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>Figma</span></button>
-                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('blender')"><img src="https://www.google.com/s2/favicons?domain=blender.org&sz=128" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>Blender</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('vscode')"><img src="/api/app-icon/383226320970055681?size=128" onerror="this.onerror=null;this.src='https://www.google.com/s2/favicons?domain=code.visualstudio.com&sz=128'" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>VS Code</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('cursor')"><img src="/api/app-icon/1280954527154602057?size=128" onerror="this.onerror=null;this.src='https://www.google.com/s2/favicons?domain=cursor.com&sz=128'" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>Cursor</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('github')"><img src="/api/app-icon/1124359751011893319?size=128" onerror="this.onerror=null;this.src='https://www.google.com/s2/favicons?domain=github.com&sz=128'" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>GitHub</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('figma')"><img src="/api/app-icon/789291722646618122?size=128" onerror="this.onerror=null;this.src='https://www.google.com/s2/favicons?domain=figma.com&sz=128'" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>Figma</span></button>
+                <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('blender')"><img src="/api/app-icon/523846266680180736?size=128" onerror="this.onerror=null;this.src='https://www.google.com/s2/favicons?domain=blender.org&sz=128'" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>Blender</span></button>
                 <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('unity')"><img src="https://www.google.com/s2/favicons?domain=unity.com&sz=128" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>Unity</span></button>
                 <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('unreal')"><img src="https://www.google.com/s2/favicons?domain=unrealengine.com&sz=128" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>Unreal Engine</span></button>
                 <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('obs')"><img src="https://www.google.com/s2/favicons?domain=obsproject.com&sz=128" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>OBS Studio</span></button>
@@ -4795,8 +4795,10 @@
             card.classList.add('selected');
           }
           const fallbackIcon = 'https://cdn.discordapp.com/embed/avatars/1.png';
+          const apiIcon = /^\d{17,20}$/.test(String(game.id || '')) ? `/api/app-icon/${game.id}?size=128` : '';
+          const cardIconSrc = game.icon || apiIcon || fallbackIcon;
           card.innerHTML = `
-            <img src="${game.icon || fallbackIcon}" loading="lazy" onerror="this.src='${fallbackIcon}'" alt="" />
+            <img src="${escapeHtml(cardIconSrc)}" loading="lazy" onerror="if(!this.dataset.triedApi&&'${apiIcon}'){this.dataset.triedApi='1';this.src='${apiIcon}';}else{this.onerror=null;this.src='${fallbackIcon}';}" alt="" />
             <div class="game-card-info">
               <div class="game-card-name">${escapeHtml(game.name)}</div>
               <div class="game-card-id">${game.id}</div>
@@ -4984,11 +4986,11 @@
 
     /* Quick Apps Launcher */
     const QUICK_APPS = {
-      vscode:  { id: '383226320970055681', name: 'Visual Studio Code', details: 'Editing server.js', state: 'Workspace: project-nexus', icon: 'https://www.google.com/s2/favicons?domain=code.visualstudio.com&sz=128' },
-      cursor:  { id: '1280954527154602057', name: 'Cursor', details: 'Coding with AI', state: 'Workspace: project', icon: 'https://www.google.com/s2/favicons?domain=cursor.com&sz=128' },
-      github:  { id: '1124359751011893319', name: 'GitHub', details: 'Reviewing pull requests', state: 'Pushing commits', icon: 'https://www.google.com/s2/favicons?domain=github.com&sz=128' },
-      figma:   { id: '789291722646618122', name: 'Figma', details: 'Designing UI', state: 'Editing canvas', icon: 'https://www.google.com/s2/favicons?domain=figma.com&sz=128' },
-      blender: { id: '523846266680180736', name: 'Blender', details: '3D Modeling', state: 'Rendering scene', icon: 'https://www.google.com/s2/favicons?domain=blender.org&sz=128' },
+      vscode:  { id: '383226320970055681', name: 'Visual Studio Code', details: 'Editing server.js', state: 'Workspace: project-nexus', icon: '/api/app-icon/383226320970055681?size=256' },
+      cursor:  { id: '1280954527154602057', name: 'Cursor', details: 'Coding with AI', state: 'Workspace: project', icon: '/api/app-icon/1280954527154602057?size=256' },
+      github:  { id: '1124359751011893319', name: 'GitHub', details: 'Reviewing pull requests', state: 'Pushing commits', icon: '/api/app-icon/1124359751011893319?size=256' },
+      figma:   { id: '789291722646618122', name: 'Figma', details: 'Designing UI', state: 'Editing canvas', icon: '/api/app-icon/789291722646618122?size=256' },
+      blender: { id: '523846266680180736', name: 'Blender', details: '3D Modeling', state: 'Rendering scene', icon: '/api/app-icon/523846266680180736?size=256' },
       unity:   { id: '463151177836658699', name: 'Unity', details: 'Building a game', state: 'Editing scene', icon: 'https://www.google.com/s2/favicons?domain=unity.com&sz=128' },
       unreal:  { id: '463151177836658699', name: 'Unreal Engine', details: 'Editing level', state: 'Compiling shaders', icon: 'https://www.google.com/s2/favicons?domain=unrealengine.com&sz=128' },
       obs:     { id: '463151177836658699', name: 'OBS Studio', details: 'Recording & Streaming', state: 'Live Scene', icon: 'https://www.google.com/s2/favicons?domain=obsproject.com&sz=128' },
@@ -5009,10 +5011,34 @@
     /* Game Selection Modal */
     function openGameModal(game) {
       const fallbackIcon = 'https://cdn.discordapp.com/embed/avatars/1.png';
+      const isValModal = String(game.id || '') === '700136079567675434' || /\bvalorant\b/i.test(game.name || '');
+      const modalImgEl = document.getElementById('modalGameIcon');
       document.getElementById('modalAppId').value = game.id;
       document.getElementById('modalGameName').value = game.name;
       document.getElementById('modalGameImage').value = game.icon || '';
-      document.getElementById('modalGameIcon').src = game.icon || fallbackIcon;
+      modalImgEl.onerror = () => {
+        if (!isValModal && /^\d{17,20}$/.test(String(game.id || '')) && !modalImgEl.dataset.triedApi) {
+          modalImgEl.dataset.triedApi = '1';
+          modalImgEl.src = `/api/app-icon/${game.id}?size=256`;
+        } else {
+          modalImgEl.onerror = null;
+          modalImgEl.src = fallbackIcon;
+        }
+      };
+      delete modalImgEl.dataset.triedApi;
+      modalImgEl.src = game.icon || (!isValModal && /^\d{17,20}$/.test(String(game.id || '')) ? `/api/app-icon/${game.id}?size=256` : fallbackIcon);
+      if (!isValModal && /^\d{17,20}$/.test(String(game.id || '')) && String(game.id) !== '463151177836658699') {
+        const expectedId = String(game.id);
+        apiFetch(`/api/app-lookup?id=${encodeURIComponent(expectedId)}`).then(r => r.ok ? r.json() : null).then(d => {
+          if (d && d.icon && document.getElementById('modalAppId')?.value === expectedId) {
+            const curImg = String(document.getElementById('modalGameImage')?.value || '').trim();
+            if (!curImg || curImg.includes('cdn.discordapp.com/app-icons/') || curImg.includes('/api/app-icon/') || curImg.includes('google.com/s2/favicons')) {
+              document.getElementById('modalGameImage').value = d.icon;
+              modalImgEl.src = d.icon;
+            }
+          }
+        }).catch(() => {});
+      }
       document.getElementById('modalGameTitle').innerText = game.name;
       document.getElementById('modalGameId').innerText = `App ID: ${game.id}`;
       const same = currentActiveRPC && currentActiveRPC.appId === game.id;
@@ -5708,7 +5734,9 @@
         const isTwitch = p.activityType === 'STREAMING' && /twitch\.tv/i.test(sUrl);
         const isYt = p.activityType === 'STREAMING' && /youtube\.com|youtu\.be/i.test(sUrl);
         const hdr = isTwitch ? 'Streaming Twitch' : isYt ? 'Streaming YouTube' : (typeMap[p.activityType] || 'Playing a game');
-        const src = (p.largeImage || '').trim() || NEXUS_LOGO_URL;
+        const isValExtra = String(p.appId || '') === '700136079567675434' || /\bvalorant\b/i.test(p.name || '');
+        const extraApiIcon = (!isValExtra && p.slot !== 'media' && /^\d{17,20}$/.test(String(p.appId || '')) && String(p.appId) !== '463151177836658699') ? `/api/app-icon/${p.appId}?size=256` : '';
+        const src = (p.largeImage || '').trim() || extraApiIcon || NEXUS_LOGO_URL;
         return `
           <div class="rpc-box" style="margin-top:10px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
@@ -5717,7 +5745,7 @@
             </div>
             <div class="rpc-content">
               <div class="rpc-assets">
-                <img class="rpc-large-img" referrerpolicy="no-referrer" src="${escapeHtml(src)}" onerror="this.src='${NEXUS_LOGO_URL}'" alt="" />
+                <img class="rpc-large-img" referrerpolicy="no-referrer" src="${escapeHtml(src)}" onerror="if(!this.dataset.triedApi&&'${extraApiIcon}'){this.dataset.triedApi='1';this.src='${extraApiIcon}';}else{this.onerror=null;this.src='${NEXUS_LOGO_URL}';}" alt="" />
               </div>
               <div class="rpc-text">
                 <div class="rpc-name">${escapeHtml(p.name || '')}</div>
@@ -5803,11 +5831,13 @@
 
       const largeEl = document.getElementById('prevLargeImg');
       const rawLargeUrl = (p.largeImage || '').trim();
-      const nextLarge = localPreviewBlobs.get(rawLargeUrl) || rawLargeUrl || NEXUS_LOGO_URL;
+      const isValPrev = String(p.appId || '') === '700136079567675434' || /\bvalorant\b/i.test(p.name || '');
+      const prevApiIcon = (!isValPrev && p.slot !== 'media' && /^\d{17,20}$/.test(String(p.appId || '')) && String(p.appId) !== '463151177836658699') ? `/api/app-icon/${p.appId}?size=256` : '';
+      const nextLarge = localPreviewBlobs.get(rawLargeUrl) || rawLargeUrl || prevApiIcon || NEXUS_LOGO_URL;
       largeEl.onerror = () => {
         const alt = p.media && p.media.item && p.media.item.iconAlt;
         const viaSite = /^https?:\/\//i.test(rawLargeUrl) ? `/api/img?u=${encodeURIComponent(rawLargeUrl)}` : '';
-        const chain = [alt, viaSite, NEXUS_LOGO_URL].filter(Boolean);
+        const chain = [prevApiIcon && nextLarge !== prevApiIcon ? prevApiIcon : '', alt, viaSite, NEXUS_LOGO_URL].filter(Boolean);
         const step = Number(largeEl.dataset.fbStep || 0);
         if (step < chain.length) {
           largeEl.dataset.fbStep = String(step + 1);
