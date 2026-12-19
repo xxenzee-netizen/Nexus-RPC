@@ -4795,8 +4795,10 @@
             card.classList.add('selected');
           }
           const fallbackIcon = 'https://cdn.discordapp.com/embed/avatars/1.png';
+          const apiIcon = `/api/game-icon?id=${encodeURIComponent(game.id || '')}&name=${encodeURIComponent(game.name || '')}`;
+          const primaryIcon = game.icon || apiIcon;
           card.innerHTML = `
-            <img src="${game.icon || fallbackIcon}" loading="lazy" onerror="this.src='${fallbackIcon}'" alt="" />
+            <img src="${escapeHtml(primaryIcon)}" loading="lazy" data-api-icon="${escapeHtml(apiIcon)}" onerror="if(!this.dataset.fb){this.dataset.fb='1';if(this.src.indexOf('/api/game-icon')===-1){this.src=this.dataset.apiIcon;return;}}this.src='${fallbackIcon}'" alt="" />
             <div class="game-card-info">
               <div class="game-card-name">${escapeHtml(game.name)}</div>
               <div class="game-card-id">${game.id}</div>
@@ -5009,10 +5011,20 @@
     /* Game Selection Modal */
     function openGameModal(game) {
       const fallbackIcon = 'https://cdn.discordapp.com/embed/avatars/1.png';
+      const apiIcon = `/api/game-icon?id=${encodeURIComponent(game.id || '')}&name=${encodeURIComponent(game.name || '')}`;
       document.getElementById('modalAppId').value = game.id;
       document.getElementById('modalGameName').value = game.name;
       document.getElementById('modalGameImage').value = game.icon || '';
-      document.getElementById('modalGameIcon').src = game.icon || fallbackIcon;
+      const modalIconEl = document.getElementById('modalGameIcon');
+      modalIconEl.dataset.fb = '';
+      modalIconEl.onerror = function() {
+        if (!this.dataset.fb) {
+          this.dataset.fb = '1';
+          if (this.src.indexOf('/api/game-icon') === -1) { this.src = apiIcon; return; }
+        }
+        this.src = fallbackIcon;
+      };
+      modalIconEl.src = game.icon || apiIcon || fallbackIcon;
       document.getElementById('modalGameTitle').innerText = game.name;
       document.getElementById('modalGameId').innerText = `App ID: ${game.id}`;
       const same = currentActiveRPC && currentActiveRPC.appId === game.id;
