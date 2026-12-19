@@ -5333,8 +5333,11 @@ async function resolveGameApp(payload) {
   const img = String(payload.largeImage || '').trim();
   const isValApp = app.id === VALORANT_APP_ID || /^valorant$/i.test(canonicalName || '');
   const isReplaceableImg = !img || /cdn\.discordapp\.com\/app-icons\//.test(img) || /cdn\.simpleicons\.org\//.test(img) || /\/api\/app-icon\//.test(img) || /google\.com\/s2\/favicons/.test(img);
+  const isVsCodeApp = app.id === '383226320970055681' || /^visual\s*studio\s*code$/i.test(canonicalName || '');
   if (isValApp && (isReplaceableImg || img === '/assets/valorant-rpc.png' || img.startsWith('data:image/png;base64,'))) {
     payload.largeImage = await getValorantPublicUrl();
+  } else if (isVsCodeApp && isReplaceableImg) {
+    payload.largeImage = 'https://www.google.com/s2/favicons?domain=code.visualstudio.com&sz=128';
   } else if (app.icon && isReplaceableImg) {
     payload.largeImage = app.icon;
   }

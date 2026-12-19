@@ -5027,7 +5027,7 @@
       };
       delete modalImgEl.dataset.triedApi;
       modalImgEl.src = game.icon || (!isValModal && /^\d{17,20}$/.test(String(game.id || '')) ? `/api/app-icon/${game.id}?size=256` : fallbackIcon);
-      if (!isValModal && /^\d{17,20}$/.test(String(game.id || '')) && String(game.id) !== '463151177836658699') {
+      if (!isValModal && /^\d{17,20}$/.test(String(game.id || '')) && String(game.id) !== '463151177836658699' && String(game.id) !== '383226320970055681') {
         const expectedId = String(game.id);
         apiFetch(`/api/app-lookup?id=${encodeURIComponent(expectedId)}`).then(r => r.ok ? r.json() : null).then(d => {
           if (d && d.icon && document.getElementById('modalAppId')?.value === expectedId) {
