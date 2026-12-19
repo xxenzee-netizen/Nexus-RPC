@@ -4806,7 +4806,6 @@
           fragment.appendChild(card);
         });
         grid.appendChild(fragment);
-        upgradeGridLogos(data.games || [], grid);
 
         hasMoreGames = Boolean(data.hasMore);
         currentPage++;
@@ -5067,49 +5066,6 @@
         if (h && p) h.textContent = p.live ? 'Live mode: server automatically updates match score & status every ~40s.' : 'Static preset: sets realistic details & state for this game.';
       }
       document.getElementById('gameModal').classList.add('open');
-      applyRealRpcLogo(game);
-    }
-
-    /* Show every game's real Rich Presence logo in the list (VALORANT is skipped by the server) */
-    async function upgradeGridLogos(games, grid) {
-      try {
-        const ids = games.map(g => g.id).filter(id => id !== '700136079562375210' && id !== '700136079567675434');
-        if (!ids.length) return;
-        const res = await fetch('/api/rpc-logos?ids=' + ids.join(','));
-        if (!res.ok) return;
-        const logos = (await res.json()).logos || {};
-        games.forEach((g, i) => {
-          if (!logos[g.id]) return;
-          g.icon = logos[g.id];
-        });
-        grid.querySelectorAll('.game-card').forEach(card => {
-          const idEl = card.querySelector('.game-card-id');
-          const img = card.querySelector('img');
-          const id = idEl && idEl.textContent.trim();
-          if (img && id && logos[id]) img.src = logos[id];
-        });
-      } catch (e) {}
-    }
-
-    /* Swap the app icon for the game's real Rich Presence logo (what the game itself sends). VALORANT is never changed. */
-    async function applyRealRpcLogo(game) {
-      try {
-        if (!game || !game.id || /^valorant$/i.test(String(game.name || '').trim())) return;
-        if (game.id === '700136079562375210' || game.id === '700136079567675434') return;
-        const current = String(document.getElementById('modalGameImage').value || '');
-        // only replace the default icon, never a picture the user chose
-        if (current && !/cdn\.discordapp\.com\/app-icons\/|img\.icons8\.com\//.test(current)) return;
-        const res = await fetch('/api/rpc-logo?id=' + encodeURIComponent(game.id) + '&name=' + encodeURIComponent(game.name || ''));
-        if (!res.ok) return;
-        const data = await res.json();
-        if (!data || !data.url) return;
-        // the modal may have been switched to another game while waiting
-        if (document.getElementById('modalAppId').value !== game.id) return;
-        const nowVal = String(document.getElementById('modalGameImage').value || '');
-        if (nowVal && !/cdn\.discordapp\.com\/app-icons\/|img\.icons8\.com\//.test(nowVal)) return;
-        document.getElementById('modalGameImage').value = data.url;
-        document.getElementById('modalGameIcon').src = data.url;
-      } catch (e) {}
     }
 
     function closeGameModal() {

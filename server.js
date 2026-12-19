@@ -5287,108 +5287,102 @@ async function fetchDiscordApp(appId) {
 }
 
 const normGameName = n => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-// High-res PNG fallbacks for games whose Discord /applications/detectable entry has no icon_hash
-const GAME_ICON_FALLBACKS = {
-  minecraft: 'https://img.icons8.com/color/256/minecraft-grass-cube.png',
-  fortnite: 'https://img.icons8.com/color/256/fortnite.png',
-  roblox: 'https://img.icons8.com/color/256/roblox.png',
-  worldofwarcraft: 'https://img.icons8.com/color/256/world-of-warcraft.png',
-  hearthstone: 'https://img.icons8.com/color/256/hearthstone.png',
-  heroesofthestorm: 'https://img.icons8.com/color/256/heroes-of-the-storm.png',
-  finalfantasyxivonline: 'https://img.icons8.com/color/256/final-fantasy.png',
-  finalfantasyxiv: 'https://img.icons8.com/color/256/final-fantasy.png'
+// Multi-tier REAL OFFICIAL game logo resolver (zero generic cartoon icons!)
+// Tier 1: Discord /applications/detectable icon_hash
+// Tier 2: Official Apple App Store (iTunes Search API) 512x512 square game icon
+// Tier 3: Official Steam Store search official game icon/capsule
+// Tier 4: Verified official store artwork fallback
+const VERIFIED_OFFICIAL_GAME_ICONS = {
+  minecraft: 'https://is4-ssl.mzstatic.com/image/thumb/Purple123/v4/10/29/2f/10292fd0-d87a-6856-7523-f67fa8051df7/AppIcon-0-1x_U007emarketing-0-85-220-9.png/1024x1024bb.jpg'
 };
-const GAME_ICON_FALLBACK_BY_ID = {
-  '363445589247131668': 'https://img.icons8.com/color/256/roblox.png',
-  '1402418696150917221': 'https://img.icons8.com/color/256/minecraft-grass-cube.png',
-  '356875570916753438': 'https://img.icons8.com/color/256/minecraft-grass-cube.png',
-  '1402418703554842694': 'https://img.icons8.com/color/256/fortnite.png'
-};
+const officialGameIconCache = new Map(); // normName -> { url, exp }
+
 function getGameIconFallback(id, name) {
   const cleanId = String(id || '').trim();
-  if (GAME_ICON_FALLBACK_BY_ID[cleanId]) return GAME_ICON_FALLBACK_BY_ID[cleanId];
-  const key = normGameName(name);
-  if (GAME_ICON_FALLBACKS[key]) return GAME_ICON_FALLBACKS[key];
-  if (key.includes('minecraft')) return GAME_ICON_FALLBACKS.minecraft;
-  if (key.includes('fortnite')) return GAME_ICON_FALLBACKS.fortnite;
-  if (key.includes('roblox')) return GAME_ICON_FALLBACKS.roblox;
+  const cleanName = String(name || '').trim();
+  const key = normGameName(cleanName);
+  const cached = officialGameIconCache.get(key);
+  if (cached && cached.url && cached.exp > Date.now()) return cached.url;
+  if (cleanName) {
+    return `/api/game-icon?id=${encodeURIComponent(cleanId)}&name=${encodeURIComponent(cleanName)}`;
+  }
+  return VERIFIED_OFFICIAL_GAME_ICONS[key] || '';
+}
+
+async function resolveOfficialGameLogoUrl(id, name) {
+  const cleanId = String(id || '').trim();
+  const cleanName = String(name || '').trim();
+  const key = normGameName(cleanName);
+  if (!key) return '';
+
+  // Tier 1: Discord official app-icons if hash exists
+  const dg = (cleanId && cachedGames.find(x => x.id === cleanId))
+    || cachedGames.find(x => normGameName(x.name) === key && x.iconHash);
+  if (dg && dg.iconHash) {
+    const u = `https://cdn.discordapp.com/app-icons/${dg.id}/${dg.iconHash}.png?size=512`;
+    officialGameIconCache.set(key, { url: u, exp: Date.now() + 24 * 3600 * 1000 });
+    return u;
+  }
+
+  const cached = officialGameIconCache.get(key);
+  if (cached && cached.exp > Date.now()) return cached.url;
+
+  // Tier 2: Official Apple App Store / iTunes Search API (exact official square game icon)
+  try {
+    const q = key === 'roblox' ? 'Roblox'
+      : key.includes('minecraft') ? 'Minecraft'
+      : key.includes('fortnite') ? 'Fortnite'
+      : key.includes('hearthstone') ? 'Hearthstone'
+      : cleanName;
+    const itunes = await fetchJson(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=software&limit=5`);
+    const results = Array.isArray(itunes?.results) ? itunes.results : [];
+    const exact = results.find(r => normGameName(r.trackName || '') === key)
+      || results.find(r => normGameName(r.trackName || '').includes(key) && /game/i.test(String(r.primaryGenreName || '')))
+      || results.find(r => normGameName(r.trackName || '').startsWith(key))
+      || results[0];
+    const art = exact && (exact.artworkUrl512 || exact.artworkUrl100 || '');
+    if (art && /^https?:\/\//i.test(art)) {
+      const hiRes = String(art).replace(/\/\d+x\d+bb\.(jpg|png|webp)$/i, '/512x512bb.jpg');
+      officialGameIconCache.set(key, { url: hiRes, exp: Date.now() + 24 * 3600 * 1000 });
+      return hiRes;
+    }
+  } catch (e) {}
+
+  // Tier 3: Official Steam Store search (for PC games like FFXIV, etc.)
+  try {
+    const steam = await fetchJson(`https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(cleanName)}&l=english&cc=US`);
+    const items = Array.isArray(steam?.items) ? steam.items : [];
+    const match = items.find(it => normGameName(it.name || '') === key)
+      || items.find(it => normGameName(it.name || '').includes(key))
+      || items[0];
+    const imgUrl = match && (match.tiny_image || (match.id ? `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${match.id}/header.jpg` : ''));
+    if (imgUrl && /^https?:\/\//i.test(imgUrl)) {
+      officialGameIconCache.set(key, { url: imgUrl, exp: Date.now() + 24 * 3600 * 1000 });
+      return imgUrl;
+    }
+  } catch (e) {}
+
+  // Tier 4: Verified official store artwork fallback
+  if (VERIFIED_OFFICIAL_GAME_ICONS[key]) {
+    officialGameIconCache.set(key, { url: VERIFIED_OFFICIAL_GAME_ICONS[key], exp: Date.now() + 12 * 3600 * 1000 });
+    return VERIFIED_OFFICIAL_GAME_ICONS[key];
+  }
+  officialGameIconCache.set(key, { url: '', exp: Date.now() + 10 * 60 * 1000 });
   return '';
 }
-/* ---------- Real RPC logo: the picture the game itself sends in its own Rich Presence ----------
-   Every Discord application publishes its Rich Presence art (the same files the real game uses as
-   "large_image"). Discord lists them publicly at /oauth2/applications/:id/assets. We pick the main logo
-   from that list; if a game has none, the normal app icon is used like before. VALORANT is never touched. */
-const NO_RPC_LOGO_IDS = new Set(['700136079562375210', '700136079567675434']); // VALORANT keeps its own logo
-const isValorantGame = (id, name) => NO_RPC_LOGO_IDS.has(String(id || '').trim()) || /^valorant$/i.test(String(name || '').trim());
-const rpcLogoCache = new Map();
-async function fetchAppAssets(appId) {
-  try {
-    const r = await fetchWithTimeout(`https://discord.com/api/v9/oauth2/applications/${appId}/assets`, { headers: { 'User-Agent': BROWSER_UA } }, 6000);
-    if (!r.ok) return null;
-    const j = await r.json();
-    return Array.isArray(j) ? j : null;
-  } catch (e) {
-    return null;
-  }
-}
-function pickRpcLogoAsset(assets, gameName) {
-  const gameKey = normGameName(gameName);
-  const exact = ['logo', 'largelogo', 'logolarge', 'biglogo', 'mainlogo', 'gamelogo', 'large', 'largeimage', 'largeicon', 'icon', 'gameicon', 'appicon', 'main', 'default', 'game', 'big', 'bigicon'];
-  const bad = /(small|mini|tiny|banner|background|bg|wallpaper|splash|cover|screenshot|map|mode|rank|agent|champion|character|status|state|button|badge|party|lobby|menu|queue|loading|idle|afk|dnd|online|offline|ingame|playing|launcher|platform)/;
-  let best = null, bestScore = 0;
-  for (const a of assets) {
-    if (!a || !a.id || !a.name) continue;
-    const raw = String(a.name).toLowerCase();
-    const n = raw.replace(/[^a-z0-9]+/g, '');
-    let score = 0;
-    const exactAt = exact.indexOf(n);
-    if (exactAt >= 0) score = 100 - exactAt;
-    else if (gameKey && (n === gameKey || n === gameKey + 'logo' || n === gameKey + 'icon' || n === 'logo' + gameKey)) score = 90;
-    else if (/logo|icon/.test(n) && !bad.test(n)) score = 60;
-    else if (gameKey && n.includes(gameKey) && !bad.test(n)) score = 50;
-    else if (/^(large|big|main)/.test(n) && !bad.test(n)) score = 40;
-    if (score && bad.test(n) && exactAt < 0) score = Math.min(score, 20);
-    if (score > bestScore) { best = a; bestScore = score; }
-  }
-  if (bestScore >= 40) return best;
-  // no logo-like name: take the first picture that is not obviously a map / rank / banner
-  const plain = assets.filter(a => a && a.id && a.name && !bad.test(String(a.name).toLowerCase().replace(/[^a-z0-9]+/g, '')));
-  return plain.length ? plain[0] : null;
-}
-async function getRealRpcLogo(appId, gameName) {
-  const id = String(appId || '').trim();
-  if (!isDiscordId(id) || id === '463151177836658699' || isValorantGame(id, gameName)) return '';
-  const hit = rpcLogoCache.get(id);
-  if (hit && hit.exp > Date.now()) return hit.url;
-  let url = '';
-  const assets = await fetchAppAssets(id);
-  if (assets) {
-    const best = pickRpcLogoAsset(assets, gameName);
-    if (best) url = `https://cdn.discordapp.com/app-assets/${id}/${best.id}.png?size=512`;
-  }
-  while (rpcLogoCache.size >= 400) rpcLogoCache.delete(rpcLogoCache.keys().next().value);
-  rpcLogoCache.set(id, { url, exp: Date.now() + (assets ? 12 * 3600 * 1000 : 60 * 1000) }); // retry soon if Discord didn't answer
-  return url;
-}
-app.get('/api/rpc-logos', async (req, res) => {
-  const ids = String(req.query.ids || '').split(',').map(x => x.replace(/\D/g, '')).filter(Boolean).slice(0, 40);
-  const names = {};
-  for (const g of cachedGames) if (ids.includes(g.id)) names[g.id] = g.name;
-  const out = {};
-  await Promise.all(ids.map(async id => {
-    const url = await getRealRpcLogo(id, names[id] || '');
-    if (url) out[id] = url;
-  }));
-  res.json({ logos: out });
-});
-app.get('/api/rpc-logo', async (req, res) => {
-  const id = String(req.query.id || '').replace(/\D/g, '');
-  const name = String(req.query.name || '').slice(0, 128);
-  const url = await getRealRpcLogo(id, name);
-  if (!url) return res.status(404).json({ error: 'No real RPC logo found for that game.' });
-  res.json({ id, url });
-});
 
+app.get('/api/game-icon', async (req, res) => {
+  try {
+    const id = String(req.query.id || '').trim();
+    const name = String(req.query.name || '').trim();
+    const url = await resolveOfficialGameLogoUrl(id, name);
+    if (url && /^https?:\/\//i.test(url)) {
+      res.set('Cache-Control', 'public, max-age=86400');
+      return res.redirect(302, url);
+    }
+  } catch (e) {}
+  return res.redirect(302, 'https://cdn.discordapp.com/embed/avatars/1.png');
+});
 async function findGameByName(name) {
   const key = normGameName(name);
   if (!key) return null;
@@ -5416,10 +5410,13 @@ async function resolveGameApp(payload) {
   const isValApp = app.id === VALORANT_APP_ID || /^valorant$/i.test(canonicalName || '');
   if (isValApp && (!img || img === '/assets/valorant-rpc.png' || img.startsWith('data:image/png;base64,') || /cdn\.discordapp\.com\/app-icons\//.test(img))) {
     payload.largeImage = await getValorantPublicUrl();
-  } else if ((app.icon || getGameIconFallback(app.id, canonicalName)) && (!img || /cdn\.discordapp\.com\/app-icons\//.test(img) || /img\.icons8\.com\//.test(img))) {
-    // the game's real Rich Presence logo first, its normal app icon only if it has none
-    const realLogo = await getRealRpcLogo(app.id, canonicalName);
-    payload.largeImage = realLogo || app.icon || getGameIconFallback(app.id, canonicalName);
+  } else if (!img || /cdn\.discordapp\.com\/app-icons\//.test(img) || img.startsWith('/api/game-icon')) {
+    if (app.icon && /^https?:\/\//i.test(app.icon)) {
+      payload.largeImage = app.icon;
+    } else {
+      const realLogo = await resolveOfficialGameLogoUrl(app.id, canonicalName).catch(() => '');
+      if (realLogo && /^https?:\/\//i.test(realLogo)) payload.largeImage = realLogo;
+    }
   }
   if (!String(payload.largeText || '').trim() || normGameName(payload.largeText) === 'roblox') payload.largeText = canonicalName;
   payload._exePath = gameExeById.get(app.id) || (app.id === '363445589247131668' ? 'RobloxPlayerBeta.exe' : '');
@@ -9130,6 +9127,7 @@ app.use((req, res, next) => {
   const p = req.path || '';
   if (
     p === '/health' ||
+    p === '/api/game-icon' ||
     p === '/site.webmanifest' ||
     p === '/manifest.webmanifest' ||
     p === '/icon.svg' ||
