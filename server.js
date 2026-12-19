@@ -5334,12 +5334,18 @@ async function resolveOfficialGameLogoUrl(id, name) {
       : key.includes('fortnite') ? 'Fortnite'
       : key.includes('hearthstone') ? 'Hearthstone'
       : cleanName;
-    const itunes = await fetchJson(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=software&limit=5`);
+    // Use exact match only (never results[0]!) so Battle.net/Hearthstone/random apps NEVER replace WoW, HotS, FFXIV, or Fortnite
+    const countryParam = key.includes('fortnite') ? '&country=gb' : '';
+    const itunes = await fetchJson(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=software&limit=8${countryParam}`);
     const results = Array.isArray(itunes?.results) ? itunes.results : [];
-    const exact = results.find(r => normGameName(r.trackName || '') === key)
-      || results.find(r => normGameName(r.trackName || '').includes(key) && /game/i.test(String(r.primaryGenreName || '')))
-      || results.find(r => normGameName(r.trackName || '').startsWith(key))
-      || results[0];
+    const isExactApp = (r) => {
+      const tn = normGameName(r.trackName || '');
+      if (tn === key) return true;
+      // Allow "Roblox - Play & Chat" or "Minecraft: Play with Friends" style subtitles, but reject unrelated apps
+      const raw = String(r.trackName || '').trim().toLowerCase();
+      return raw.startsWith(cleanName.toLowerCase() + ':') || raw.startsWith(cleanName.toLowerCase() + ' -') || raw.startsWith(cleanName.toLowerCase() + ' –');
+    };
+    const exact = results.find(isExactApp) || null;
     const art = exact && (exact.artworkUrl512 || exact.artworkUrl100 || '');
     if (art && /^https?:\/\//i.test(art)) {
       const hiRes = String(art).replace(/\/\d+x\d+bb\.(jpg|png|webp)$/i, '/512x512bb.jpg');
@@ -5353,8 +5359,11 @@ async function resolveOfficialGameLogoUrl(id, name) {
     const steam = await fetchJson(`https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(cleanName)}&l=english&cc=US`);
     const items = Array.isArray(steam?.items) ? steam.items : [];
     const match = items.find(it => normGameName(it.name || '') === key)
-      || items.find(it => normGameName(it.name || '').includes(key))
-      || items[0];
+      || items.find(it => {
+        const rn = String(it.name || '').trim().toLowerCase();
+        return rn.startsWith(cleanName.toLowerCase() + ':') || rn.startsWith(cleanName.toLowerCase() + ' -');
+      })
+      || null;
     const imgUrl = match && (match.tiny_image || (match.id ? `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${match.id}/header.jpg` : ''));
     if (imgUrl && /^https?:\/\//i.test(imgUrl)) {
       officialGameIconCache.set(key, { url: imgUrl, exp: Date.now() + 24 * 3600 * 1000 });
