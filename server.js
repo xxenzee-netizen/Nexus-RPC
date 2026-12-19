@@ -1337,10 +1337,9 @@ async function buildRichPresence(client, payload, fallbackDevice, token = '', op
   // A real game sends NO picture of its own: Discord draws the game's icon itself and opens the game profile
   // on click, exactly like a game Discord detected on your PC. Only a custom picture you chose is sent.
   const ownIcon = isOwnAppIcon(payload);
-  // Let Discord draw each real game's native RPC logo itself (keep Valorant's custom logo untouched)
-  const isValRpc = String(payload.appId || '').trim() === VALORANT_APP_ID || /^valorant$/i.test(String(payload.name || '').trim());
+  // Send each game's real Discord API app icon via mp:app-icons/... (keeps Valorant's custom logo untouched)
   const rawLarge = ownIcon
-    ? (isValRpc ? (discordCdnToMp(String(payload.largeImage)) || sanitizeImageInput(payload.largeImage)) : '')
+    ? (discordCdnToMp(String(payload.largeImage)) || sanitizeImageInput(payload.largeImage))
     : sanitizeImageInput(payload.largeImage);
   const largeInvalid = Boolean(!ownIcon && String(payload.largeImage || '').trim() && !rawLarge);
   const rawSmall = sanitizeImageInput(payload.smallImage);
@@ -8262,10 +8261,9 @@ async function buildOAuthActivity(payload, userId, opts = {}) {
   let type = typeMap[String(payload.activityType || 'PLAYING').toUpperCase()];
   if (type === undefined) type = 0;
 
-  // Let Discord draw each real game's native RPC logo itself (keep Valorant's custom logo untouched)
-  const isValOAuth = String(payload.appId || '').trim() === VALORANT_APP_ID || /^valorant$/i.test(String(payload.name || '').trim());
+  // Send each game's real Discord API app icon via mp:app-icons/... (keeps Valorant's custom logo untouched)
   let large = isOwnAppIcon(payload)
-    ? (isValOAuth ? (discordCdnToMp(String(payload.largeImage)) || sanitizeImageInput(payload.largeImage)) : '')
+    ? (discordCdnToMp(String(payload.largeImage)) || sanitizeImageInput(payload.largeImage))
     : sanitizeImageInput(payload.largeImage);
   // Spotify: Spotify's own cover and the real song length, like the real card
   if (payload.mediaKind === 'spotify') {
