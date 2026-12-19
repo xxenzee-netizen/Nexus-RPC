@@ -5332,7 +5332,7 @@ async function resolveGameApp(payload) {
   if (canonicalName) payload.name = canonicalName; // exact name, so Discord links it to the game
   const img = String(payload.largeImage || '').trim();
   const isValApp = app.id === VALORANT_APP_ID || /^valorant$/i.test(canonicalName || '');
-  const isReplaceableImg = !img || /cdn\.discordapp\.com\/app-icons\//.test(img) || /cdn\.simpleicons\.org\//.test(img);
+  const isReplaceableImg = !img || /cdn\.discordapp\.com\/app-icons\//.test(img) || /cdn\.simpleicons\.org\//.test(img) || /\/api\/app-icon\//.test(img) || /google\.com\/s2\/favicons/.test(img);
   if (isValApp && (isReplaceableImg || img === '/assets/valorant-rpc.png' || img.startsWith('data:image/png;base64,'))) {
     payload.largeImage = await getValorantPublicUrl();
   } else if (app.icon && isReplaceableImg) {
