@@ -3352,7 +3352,7 @@
         let finalUrl = '';
         try {
           const ac = new AbortController();
-          const tid = setTimeout(() => ac.abort(), 8000);
+          const tid = setTimeout(() => ac.abort(), 4000);
           try {
             const res = await apiFetch('/api/upload-image', {
               method: 'POST',
