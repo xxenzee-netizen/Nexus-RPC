@@ -694,13 +694,25 @@ async function uploadDataUrlToPublicHost(dataUrl) {
   const rawBuffer = Buffer.from(m[2], 'base64');
   if (!rawBuffer.length || rawBuffer.length > MAX_UPLOAD_BYTES) return '';
   // Trust the real file bytes, not the declared mime (fixes GIFs mislabeled as png/jpg); odd formats become PNG
-  const supported = await toSupportedImage(rawBuffer);
-  if (!supported) return ''; // not a picture we can use
-  const original = supported.buffer;
-  const mime = supported.mime;
+  let original = rawBuffer;
+  let mime = sniffImageMime(rawBuffer) || (m[1] && m[1].startsWith('image/') ? m[1] : 'image/png');
+  try {
+    const supported = await toSupportedImage(rawBuffer);
+    if (supported && supported.buffer) {
+      original = supported.buffer;
+      mime = supported.mime || mime;
+    }
+  } catch (e) {}
   // Big / oversized GIFs are shrunk automatically so Discord can always load them
-  const buffer = mime === 'image/gif' ? await optimizeGif(original) : await optimizeStatic(original, mime);
-  if (buffer.length > MAX_IMAGE_BYTES) return '';
+  let buffer = original;
+  try {
+    const opt = mime === 'image/gif' ? await optimizeGif(original) : await optimizeStatic(original, mime);
+    if (opt && opt.length) buffer = opt;
+  } catch (e) {}
+  if (buffer.length > MAX_IMAGE_BYTES) {
+    if (original.length <= MAX_IMAGE_BYTES) buffer = original;
+    else return '';
+  }
 
   const hosted = await Promise.race([
     uploadBufferToPublicHost(buffer, mime),
@@ -5644,6 +5656,11 @@ app.get('/i/:file', (req, res) => {
 
 app.post('/api/upload-image', async (req, res) => {
   try {
+    if (!publicBaseUrl) {
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+      const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+      if (host) publicBaseUrl = `${proto}://${host}`;
+    }
     const { dataUrl } = req.body || {};
     if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) {
       return res.status(400).json({ error: 'Select a valid PNG, JPG, WEBP, or GIF file.' });

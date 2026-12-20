@@ -3350,9 +3350,10 @@
 
         // Try server upload first, then direct client-side public host fallbacks if needed
         let finalUrl = '';
+        let serverErrMsg = '';
         try {
           const ac = new AbortController();
-          const tid = setTimeout(() => ac.abort(), 4000);
+          const tid = setTimeout(() => ac.abort(), 15000);
           try {
             const res = await apiFetch('/api/upload-image', {
               method: 'POST',
@@ -3363,6 +3364,8 @@
             const data = await res.json();
             if (res.ok && data.url) {
               finalUrl = data.url;
+            } else if (data && data.error) {
+              serverErrMsg = String(data.error);
             }
           } finally {
             clearTimeout(tid);
@@ -3373,7 +3376,7 @@
           const fname = file.name || 'upload.png';
           const fetchFast = async (url, body) => {
             const ac = new AbortController();
-            const tid = setTimeout(() => ac.abort(), 6000);
+            const tid = setTimeout(() => ac.abort(), 8000);
             try { return await fetch(url, { method: 'POST', body, signal: ac.signal }); }
             finally { clearTimeout(tid); }
           };
@@ -3426,7 +3429,7 @@
           tgt.after();
           showToast('Uploaded and ready!', 'success');
         } else {
-          showToast('Upload failed. Try again or paste a direct image/GIF URL.', 'error');
+          showToast(serverErrMsg || 'Upload failed. Try again or paste a direct image/GIF URL.', 'error');
         }
       } catch (e) {
         showToast('Could not upload file.', 'error');
