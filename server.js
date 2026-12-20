@@ -688,130 +688,6 @@ async function uploadBufferToPublicHost(buffer, mime, names) {
   try { return await result; } catch (e) { return ''; }
 }
 
-/* ---------- Optional Discord Bot Storage-Channel Uploader + Auto-Renew ---------- */
-function getDiscordUploadChannelId() {
-  const raw = String(process.env.DISCORD_UPLOAD_CHANNEL_ID || '1584219016183025735').trim();
-  const ids = raw.match(/\d{15,22}/g);
-  return ids ? ids[ids.length - 1] : '';
-}
-const DISCORD_UPLOAD_CHANNEL_ID = getDiscordUploadChannelId();
-let lastDiscordUploadError = '';
-const discordAttachmentMeta = new Map(); // normalizedKey (channelId/attachmentId or url) -> { messageId, channelId, url, expiresAt }
-
-function parseDiscordExpiryMs(rawUrl) {
-  try {
-    const u = new URL(rawUrl);
-    const ex = u.searchParams.get('ex');
-    if (ex && /^[0-9a-f]+$/i.test(ex)) return parseInt(ex, 16) * 1000;
-  } catch (e) {}
-  return Date.now() + 20 * 3600 * 1000;
-}
-
-function discordAttachmentKey(rawUrl) {
-  try {
-    const u = new URL(rawUrl);
-    if (u.hostname === 'cdn.discordapp.com' || u.hostname === 'media.discordapp.net') {
-      const p = u.pathname.replace(/^\/+/, '');
-      if (/^(ephemeral-)?attachments\//.test(p)) return p;
-    }
-  } catch (e) {}
-  return String(rawUrl || '');
-}
-
-async function uploadBufferToDiscordChannel(buffer, mime) {
-  const botToken = String(process.env.DISCORD_BOT_TOKEN || '').trim().replace(/^Bot\s+/i, '');
-  const chanId = getDiscordUploadChannelId();
-  if (!botToken) { lastDiscordUploadError = 'Missing DISCORD_BOT_TOKEN env var'; return ''; }
-  if (!chanId) { lastDiscordUploadError = 'Missing or invalid DISCORD_UPLOAD_CHANNEL_ID env var'; return ''; }
-  if (!buffer || !buffer.length) { lastDiscordUploadError = 'Empty image buffer'; return ''; }
-  if (buffer.length > MAX_IMAGE_BYTES) { lastDiscordUploadError = 'File exceeds 8 MB limit'; return ''; }
-  try {
-    const filename = `nexus_${Date.now()}.${extFromMime(mime)}`;
-    const form = new FormData();
-    form.append('payload_json', JSON.stringify({ attachments: [{ id: 0, filename }] }));
-    form.append('files[0]', new Blob([buffer], { type: mime }), filename);
-    const r = await fetchWithTimeout(`https://discord.com/api/v10/channels/${chanId}/messages`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bot ${botToken}`,
-        'User-Agent': OAUTH_UA || 'DiscordBot (https://discord.com, 1.0)'
-      },
-      body: form
-    }, 12000);
-    if (!r.ok) {
-      const txt = await r.text().catch(() => '');
-      lastDiscordUploadError = `Discord HTTP ${r.status}: ${txt.slice(0, 140)}`;
-      console.warn('[Discord Upload]', lastDiscordUploadError);
-      return '';
-    }
-    const msg = await r.json().catch(() => null);
-    const attUrl = msg && Array.isArray(msg.attachments) && msg.attachments[0]?.url ? String(msg.attachments[0].url).trim() : '';
-    if (!attUrl || !msg?.id) {
-      lastDiscordUploadError = 'Discord returned no attachment URL';
-      console.warn('[Discord Upload]', lastDiscordUploadError);
-      return '';
-    }
-    lastDiscordUploadError = '';
-    const key = discordAttachmentKey(attUrl);
-    const meta = { messageId: String(msg.id), channelId: chanId, url: attUrl, expiresAt: parseDiscordExpiryMs(attUrl) };
-    if (discordAttachmentMeta.size >= 500) discordAttachmentMeta.delete(discordAttachmentMeta.keys().next().value);
-    discordAttachmentMeta.set(key, meta);
-    console.log('[Discord Upload] OK:', msg.id, filename);
-    return attUrl;
-  } catch (e) {
-    lastDiscordUploadError = String(e && e.message || 'Network error').slice(0, 140);
-    console.warn('[Discord Upload]', lastDiscordUploadError);
-    return '';
-  }
-}
-
-async function refreshDiscordAttachmentUrl(meta) {
-  const botToken = String(process.env.DISCORD_BOT_TOKEN || '').trim();
-  if (!botToken || !meta || !meta.channelId || !meta.messageId) return '';
-  try {
-    const r = await fetchWithTimeout(`https://discord.com/api/v10/channels/${meta.channelId}/messages/${meta.messageId}`, {
-      headers: { Authorization: `Bot ${botToken}` }
-    }, 8000);
-    if (!r.ok) return '';
-    const msg = await r.json().catch(() => null);
-    const freshUrl = msg && Array.isArray(msg.attachments) && msg.attachments[0]?.url ? String(msg.attachments[0].url).trim() : '';
-    if (!freshUrl) return '';
-    meta.url = freshUrl;
-    meta.expiresAt = parseDiscordExpiryMs(freshUrl);
-    return freshUrl;
-  } catch (e) {
-    return '';
-  }
-}
-
-// Periodically renew Discord attachment links that expire within 2 hours and update any running RPC using them
-const _discordRenewTimer = setInterval(async () => {
-  if (!String(process.env.DISCORD_BOT_TOKEN || '').trim() || !discordAttachmentMeta.size) return;
-  const now = Date.now();
-  const RENEW_WINDOW = 2 * 3600 * 1000;
-  for (const [key, meta] of discordAttachmentMeta.entries()) {
-    if (!meta || meta.expiresAt - now > RENEW_WINDOW) continue;
-    const oldUrl = meta.url;
-    const freshUrl = await refreshDiscordAttachmentUrl(meta);
-    if (!freshUrl || freshUrl === oldUrl) continue;
-    // Swap old -> fresh URL in every active user session and re-sync live RPCs
-    for (const entry of userSessions.values()) {
-      if (!entry || !entry.info?.connected || !entry.slots) continue;
-      let changed = false;
-      for (const sName of SLOT_NAMES) {
-        const p = entry.slots[sName];
-        if (!p) continue;
-        if (p.largeImage && discordAttachmentKey(p.largeImage) === key) { p.largeImage = freshUrl; changed = true; }
-        if (p.smallImage && discordAttachmentKey(p.smallImage) === key) { p.smallImage = freshUrl; changed = true; }
-      }
-      if (changed) {
-        syncFullDiscordPresence(entry).catch(() => {});
-      }
-    }
-  }
-}, 30 * 60 * 1000);
-if (_discordRenewTimer.unref) _discordRenewTimer.unref();
-
 async function uploadDataUrlToPublicHost(dataUrl) {
   const m = String(dataUrl || '').match(/^data:([a-zA-Z0-9.+\/-]*);base64,(.+)$/);
   if (!m) return '';
@@ -838,14 +714,6 @@ async function uploadDataUrlToPublicHost(dataUrl) {
     else return '';
   }
 
-  // If DISCORD_BOT_TOKEN + DISCORD_UPLOAD_CHANNEL_ID are set, upload directly to Discord CDN (auto-renewed before expiry)
-  if (getDiscordUploadChannelId() && String(process.env.DISCORD_BOT_TOKEN || '').trim()) {
-    const discordUrl = await uploadBufferToDiscordChannel(buffer, mime);
-    if (discordUrl) {
-      try { if (typeof global.gc === 'function') global.gc(); } catch (e) {}
-      return discordUrl;
-    }
-  }
   const hosted = await Promise.race([
     uploadBufferToPublicHost(buffer, mime),
     sleep(2500).then(() => '')
@@ -1137,7 +1005,7 @@ async function resolveExternalImageInner(client, appId, imageInput, token = '', 
 
   // Discord's own public images: use the media proxy path directly (instant, can't fail)
   const directMp = discordCdnToMp(target);
-  if (directMp && (!/^mp:(ephemeral-)?attachments\//.test(directMp) || discordAttachmentMeta.has(discordAttachmentKey(target)))) return directMp;
+  if (directMp && !/^mp:(ephemeral-)?attachments\//.test(directMp)) return directMp;
 
   const cached = externalAssetCache.get(target);
   if (cached && Date.now() - cached.at < ASSET_CACHE_TTL) return cached.path;
@@ -5786,17 +5654,6 @@ app.get('/i/:file', (req, res) => {
   return res.end(item.buffer);
 });
 
-app.get('/api/upload-status', (req, res) => {
-  const hasBotToken = Boolean(String(process.env.DISCORD_BOT_TOKEN || '').trim());
-  const chanId = getDiscordUploadChannelId();
-  res.json({
-    discordConfigured: Boolean(hasBotToken && chanId),
-    hasBotToken,
-    hasChannelId: Boolean(chanId),
-    lastDiscordUploadError: lastDiscordUploadError || null
-  });
-});
-
 app.post('/api/upload-image', async (req, res) => {
   try {
     if (!publicBaseUrl) {
@@ -5824,13 +5681,7 @@ app.post('/api/upload-image', async (req, res) => {
         }
       }
     } catch (e) {}
-    const isDiscordCdn = /^https?:\/\/(cdn|media)\.discordapp\.(com|net)\//i.test(hostedUrl);
-    return res.json({
-      success: true,
-      url: hostedUrl,
-      host: isDiscordCdn ? 'discord' : 'fallback',
-      ...(isDiscordCdn || !lastDiscordUploadError ? {} : { discordError: lastDiscordUploadError })
-    });
+    return res.json({ success: true, url: hostedUrl });
   } catch (e) {
     return res.status(500).json({ error: 'Upload failed. Try again.' });
   }
@@ -8530,7 +8381,7 @@ async function oauthImage(userId, image, customAppId = '') {
   if (!/^https?:\/\//i.test(target)) return target;
 
   const directMp = discordCdnToMp(target);
-  if (directMp && (!/^mp:(ephemeral-)?attachments\//.test(directMp) || discordAttachmentMeta.has(discordAttachmentKey(target)))) return directMp;
+  if (directMp && !/^mp:(ephemeral-)?attachments\//.test(directMp)) return directMp;
 
   const cached = externalAssetCache.get(target);
   if (cached && Date.now() - cached.at < ASSET_CACHE_TTL) return cached.path;

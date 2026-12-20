@@ -3351,7 +3351,6 @@
         // Try server upload first, then direct client-side public host fallbacks if needed
         let finalUrl = '';
         let serverErrMsg = '';
-        let serverDiscordErr = '';
         try {
           const ac = new AbortController();
           const tid = setTimeout(() => ac.abort(), 15000);
@@ -3365,7 +3364,6 @@
             const data = await res.json();
             if (res.ok && data.url) {
               finalUrl = data.url;
-              if (data.discordError) serverDiscordErr = String(data.discordError);
             } else if (data && data.error) {
               serverErrMsg = String(data.error);
             }
@@ -3429,7 +3427,7 @@
           if (localPreviewBlobs.size > 20) localPreviewBlobs.delete(localPreviewBlobs.keys().next().value);
           inputEl.value = finalUrl;
           tgt.after();
-          showToast(serverDiscordErr ? ('Uploaded via fallback (' + serverDiscordErr + ')') : 'Uploaded and ready!', serverDiscordErr ? 'error' : 'success');
+          showToast('Uploaded and ready!', 'success');
         } else {
           showToast(serverErrMsg || 'Upload failed. Try again or paste a direct image/GIF URL.', 'error');
         }
