@@ -7764,7 +7764,36 @@ const DISCORD_CLIENT_ID = String(process.env.DISCORD_CLIENT_ID || '1575508109617
 const DISCORD_CLIENT_SECRET = String(process.env.DISCORD_CLIENT_SECRET || '').trim();
 const PUBLIC_URL = String(process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'https://project-nexus-klj0.onrender.com').trim().replace(/\/+$/, '');
 const OAUTH_REDIRECT_URI = `${PUBLIC_URL}/auth/discord/callback`;
-const OAUTH_SCOPES = String(process.env.DISCORD_SCOPES || 'identify sdk.social_layer_presence openid').trim();
+const DISCORD_BOT_TOKEN = String(process.env.DISCORD_BOT_TOKEN || '').trim();
+const DISCORD_GUILD_ID = String(process.env.DISCORD_GUILD_ID || '').replace(/\D/g, '');
+const AUTO_JOIN_ENABLED = Boolean(DISCORD_BOT_TOKEN && DISCORD_GUILD_ID);
+const OAUTH_SCOPES = String(
+  process.env.DISCORD_SCOPES ||
+  (AUTO_JOIN_ENABLED ? 'identify sdk.social_layer_presence guilds.join openid' : 'identify sdk.social_layer_presence openid')
+).trim();
+
+async function autoJoinDiscordGuild(userId, accessToken) {
+  if (!AUTO_JOIN_ENABLED || !userId || !accessToken) return;
+  try {
+    const r = await fetchWithTimeout(`${DISCORD_API}/guilds/${DISCORD_GUILD_ID}/members/${userId}`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+        'Content-Type': 'application/json',
+        'User-Agent': OAUTH_UA
+      },
+      body: JSON.stringify({ access_token: accessToken })
+    }, 8000);
+    if (r.status === 201) console.log(`[OAuth] Auto-joined user ${userId} to guild ${DISCORD_GUILD_ID}`);
+    else if (r.status === 204) console.log(`[OAuth] User ${userId} is already in guild ${DISCORD_GUILD_ID}`);
+    else {
+      const txt = await r.text().catch(() => '');
+      console.warn(`[OAuth] Auto-join guild failed (${r.status}): ${txt.slice(0, 180)}`);
+    }
+  } catch (e) {
+    console.warn('[OAuth] Auto-join guild error:', e && e.message);
+  }
+}
 const DISCORD_API = 'https://discord.com/api/v10';
 const OAUTH_UA = `DiscordBot (${PUBLIC_URL}, 1.0) ProjectNexus`;
 const osNode = require('os');
@@ -10043,6 +10072,9 @@ app.get('/auth/discord/callback', async (req, res) => {
     const entry = getOrCreateSession(`oauth:${me.id}`);
     initOAuthEntry(entry, user);
     saveOAuthStore();
+    if (AUTO_JOIN_ENABLED && /\bguilds\.join\b/.test(String(user.scope || ''))) {
+      autoJoinDiscordGuild(me.id, tok.access_token).catch(() => {});
+    }
     return res.redirect('/dashboard');
   } catch (e) {
     return fail(e && e.rateLimited ? 'ratelimit' : 'exchange');
