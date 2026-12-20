@@ -3,7 +3,7 @@
   "version": "2.6.0",
   "main": "server.js",
   "scripts": {
-    "start": "node --max-old-space-size=256 --expose-gc --optimize-for-size server.js"
+    "start": "node --max-old-space-size=384 --expose-gc --optimize-for-size server.js"
   },
   "engines": {
     "node": ">=18.17.0"

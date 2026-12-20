@@ -2228,16 +2228,6 @@
 
             <button id="customBroadcastBtn" class="btn-primary" onclick="saveCustomRPC()">Broadcast Custom RPC</button>
 
-            <div id="customRunningWrap" class="hidden" style="margin-top:16px; padding:16px; border-radius:16px; background:rgba(15,23,42,0.55); border:1px solid var(--border);">
-              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
-                <div style="font-size:15px; font-weight:700; color:#fff;">Running RPCs <span id="customRunningCount" style="font-size:12px; color:var(--text-muted); font-weight:600;">(0/5)</span></div>
-                <button type="button" id="customStopAllBtn" class="btn-sm hidden" onclick="clearRPC()">Turn Off All</button>
-              </div>
-              <div id="customRunningList" style="display:flex; flex-direction:column; gap:8px;">
-                <div style="font-size:12.5px; color:var(--text-muted);">No RPCs running.</div>
-              </div>
-            </div>
-
             <div style="margin-top:16px; padding:16px; border-radius:16px; background:rgba(15,23,42,0.55); border:1px solid var(--border);">
               <div style="font-size:15px; font-weight:700; color:#fff; margin-bottom:12px;">Apps</div>
               <div id="quickAppsGrid" style="display:flex; flex-wrap:wrap; gap:8px;">
@@ -2252,6 +2242,14 @@
                 <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('notion')"><img src="https://www.google.com/s2/favicons?domain=notion.so&sz=128" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>Notion</span></button>
                 <button type="button" class="btn-sm" style="display:inline-flex; align-items:center; gap:7px; padding:8px 13px; border-radius:10px;" onclick="openQuickApp('steam')"><img src="https://www.google.com/s2/favicons?domain=store.steampowered.com&sz=128" width="15" height="15" alt="" style="display:block; object-fit:contain;" /><span>Steam</span></button>
               </div>
+            </div>
+
+            <div id="customRunningWrap" class="hidden" style="margin-top:14px; padding:14px; border-radius:12px; background:rgba(255,255,255,0.03); border:1px solid var(--border);">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+                <div style="font-size:14px; font-weight:600; color:#f2f3f5;">Running <span id="customRunningCount" style="font-size:12px; color:var(--text-muted); font-weight:500;">(0/5)</span></div>
+                <button type="button" id="customStopAllBtn" class="btn-sm hidden" onclick="clearRPC()">Stop all</button>
+              </div>
+              <div id="customRunningList" style="display:flex; flex-direction:column; gap:6px;"></div>
             </div>
           </div>
 
@@ -3365,16 +3363,48 @@
         } catch (e) {}
 
         if (!finalUrl) {
-          try {
-            const fd = new FormData();
-            fd.append('reqtype', 'fileupload');
-            fd.append('fileToUpload', file, file.name || 'upload.png');
-            const cResp = await fetch('https://catbox.moe/user/api.php', { method: 'POST', body: fd });
-            if (cResp.ok) {
-              const txt = (await cResp.text()).trim();
-              if (/^https?:\/\//i.test(txt)) finalUrl = txt;
+          const fname = file.name || 'upload.png';
+          const tryClients = [
+            async () => {
+              const fd = new FormData();
+              fd.append('reqtype', 'fileupload');
+              fd.append('fileToUpload', file, fname);
+              const r = await fetch('https://catbox.moe/user/api.php', { method: 'POST', body: fd });
+              const t = r.ok ? (await r.text()).trim() : '';
+              return /^https?:\/\//i.test(t) ? t : '';
+            },
+            async () => {
+              const fd = new FormData();
+              fd.append('files[]', file, fname);
+              const r = await fetch('https://uguu.se/upload', { method: 'POST', body: fd });
+              const j = r.ok ? await r.json().catch(() => null) : null;
+              const u = j && j.success && j.files && j.files[0] && j.files[0].url ? String(j.files[0].url).trim() : '';
+              return /^https?:\/\//i.test(u) ? u : '';
+            },
+            async () => {
+              const fd = new FormData();
+              fd.append('file', file, fname);
+              const r = await fetch('https://tmpfiles.org/api/v1/upload', { method: 'POST', body: fd });
+              const j = r.ok ? await r.json().catch(() => null) : null;
+              const u = j && j.status === 'success' && j.data && j.data.url ? String(j.data.url).trim() : '';
+              return /^https?:\/\//i.test(u) ? u.replace(/^https?:\/\/tmpfiles\.org\/(?!dl\/)/i, 'https://tmpfiles.org/dl/') : '';
+            },
+            async () => {
+              const fd = new FormData();
+              fd.append('reqtype', 'fileupload');
+              fd.append('time', '72h');
+              fd.append('fileToUpload', file, fname);
+              const r = await fetch('https://litterbox.catbox.moe/resources/internals/api.php', { method: 'POST', body: fd });
+              const t = r.ok ? (await r.text()).trim() : '';
+              return /^https?:\/\//i.test(t) ? t : '';
             }
-          } catch (e) {}
+          ];
+          for (const fn of tryClients) {
+            try {
+              const u = await fn();
+              if (u) { finalUrl = u; break; }
+            } catch (e) {}
+          }
         }
 
         if (finalUrl) {
@@ -5779,18 +5809,15 @@
         const src = (p.largeImage || '').trim() || apiIcon || NEXUS_LOGO_URL;
         const badge = typeLabel[String(p.activityType || 'PLAYING').toUpperCase()] || 'Playing';
         const sub = [p.details, p.state].filter(Boolean).join(' • ');
+        const meta = [badge, p.details, p.state].filter(Boolean).join(' · ');
         return `
-          <div style="display:flex; align-items:center; gap:10px; padding:10px; border-radius:12px; background:var(--bg-elevated, rgba(30,41,59,0.65)); border:1px solid var(--border);">
-            <img src="${escapeHtml(src)}" referrerpolicy="no-referrer" onerror="if(!this.dataset.triedApi&&'${apiIcon}'){this.dataset.triedApi='1';this.src='${apiIcon}';}else{this.onerror=null;this.src='${NEXUS_LOGO_URL}';}" alt="" style="width:42px; height:42px; border-radius:10px; object-fit:cover; flex-shrink:0;" />
+          <div style="display:flex; align-items:center; gap:10px; padding:9px 10px; border-radius:10px; background:rgba(0,0,0,0.22); border:1px solid rgba(255,255,255,0.06);">
+            <img src="${escapeHtml(src)}" referrerpolicy="no-referrer" onerror="if(!this.dataset.triedApi&&'${apiIcon}'){this.dataset.triedApi='1';this.src='${apiIcon}';}else{this.onerror=null;this.src='${NEXUS_LOGO_URL}';}" alt="" style="width:40px; height:40px; border-radius:8px; object-fit:cover; flex-shrink:0; background:#1e1f22;" />
             <div style="min-width:0; flex:1;">
-              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                <span style="font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; padding:2px 7px; border-radius:999px; background:rgba(56,189,248,0.16); color:#7dd3fc;">${escapeHtml(badge)}</span>
-                <span style="font-size:11px; color:var(--text-muted);">Slot ${num}</span>
-              </div>
-              <div style="font-size:13.5px; font-weight:700; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.name || 'RPC')}</div>
-              ${sub ? `<div style="font-size:12px; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(sub)}</div>` : ''}
+              <div style="font-size:13.5px; font-weight:600; color:#f2f3f5; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.name || 'Activity')}</div>
+              <div style="font-size:12px; color:#b5bac1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(meta)}</div>
             </div>
-            <button type="button" class="btn-sm" style="flex-shrink:0; border-color:rgba(248,113,113,0.45); color:#fca5a5;" onclick="clearRPC('${key}')">Turn Off</button>
+            <button type="button" class="btn-sm" style="flex-shrink:0; padding:6px 11px; font-size:12px;" onclick="clearRPC('${key}')">Stop</button>
           </div>
         `;
       }).join('');

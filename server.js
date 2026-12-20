@@ -334,6 +334,7 @@ function runShrinkJob(fn) {
 const SHARP_WORKER_CODE = `
 const sharp = require('sharp');
 sharp.cache(false);
+  if (typeof sharp.concurrency === 'function') sharp.concurrency(1);
 sharp.concurrency(1);
 if (typeof sharp.simd === 'function') sharp.simd(false);
 const op = process.argv[1];
@@ -541,7 +542,8 @@ async function toSupportedImage(buffer) {
 }
 
 function selfHostBuffer(buffer, mime) {
-  if (!publicBaseUrl || buffer.length > MAX_IMAGE_BYTES) return '';
+  const base = publicBaseUrl || (typeof PUBLIC_URL === 'string' ? PUBLIC_URL : '');
+  if (!base || buffer.length > MAX_IMAGE_BYTES) return '';
   const usedBytes = () => { let n = 0; for (const v of hostedMemoryImages.values()) n += v.buffer.length; return n; };
   while (hostedMemoryImages.size >= MAX_HOSTED_IMAGES ||
          (hostedMemoryImages.size > 0 && usedBytes() + buffer.length > MAX_HOSTED_BYTES)) {
@@ -550,7 +552,7 @@ function selfHostBuffer(buffer, mime) {
   }
   const key = `${crypto.randomBytes(8).toString('hex')}.${extFromMime(mime)}`;
   hostedMemoryImages.set(key, { buffer, mime, createdAt: Date.now() });
-  return `${publicBaseUrl}/i/${key}`;
+  return `${base}/i/${key}`;
 }
 
 function makeForm(fields, buffer, mime, filename, fileField) {
@@ -594,22 +596,55 @@ async function uploadBufferToPublicHost(buffer, mime, names) {
   const okUrl = t => /^https?:\/\/\S+$/i.test(t) && !/error/i.test(t);
 
   const hosts = {
+    uguu: async () => {
+      const r = await fetchWithTimeout('https://uguu.se/upload', {
+        method: 'POST',
+        headers: { 'User-Agent': BROWSER_UA },
+        body: makeForm({}, buffer, mime, filename, 'files[]')
+      }, 15000);
+      const j = await r.json().catch(() => null);
+      const u = j && j.success && Array.isArray(j.files) && j.files[0]?.url ? String(j.files[0].url).trim() : '';
+      if (!r.ok || !u || !okUrl(u)) throw new Error('uguu');
+      return u;
+    },
     catbox: async () => {
       const r = await fetchWithTimeout('https://catbox.moe/user/api.php', {
         method: 'POST',
         headers: { 'User-Agent': BROWSER_UA },
         body: makeForm({ reqtype: 'fileupload' }, buffer, mime, filename, 'fileToUpload')
-      }, 5000);
+      }, 15000);
       const t = (await r.text()).trim();
       if (!r.ok || !okUrl(t)) throw new Error('catbox');
       return t;
+    },
+    tmpfiles: async () => {
+      const r = await fetchWithTimeout('https://tmpfiles.org/api/v1/upload', {
+        method: 'POST',
+        headers: { 'User-Agent': BROWSER_UA },
+        body: makeForm({}, buffer, mime, filename, 'file')
+      }, 15000);
+      const j = await r.json().catch(() => null);
+      const raw = j && j.status === 'success' && j.data?.url ? String(j.data.url).trim() : '';
+      if (!r.ok || !raw || !okUrl(raw)) throw new Error('tmpfiles');
+      return raw.replace(/^https?:\/\/tmpfiles\.org\/(?!dl\/)/i, 'https://tmpfiles.org/dl/');
+    },
+    pomf2: async () => {
+      const r = await fetchWithTimeout('https://pomf2.lain.la/upload.php', {
+        method: 'POST',
+        headers: { 'User-Agent': BROWSER_UA },
+        body: makeForm({}, buffer, mime, filename, 'files[]')
+      }, 15000);
+      const j = await r.json().catch(() => null);
+      const u = j && j.success && Array.isArray(j.files) && j.files[0]?.url ? String(j.files[0].url).trim() : '';
+      if (!r.ok || !u || !okUrl(u)) throw new Error('pomf2');
+      return u;
     },
     freeimage: async () => {
       const body = new URLSearchParams({
         key: '6d207e02198a847aa98d0a2a901485a5', action: 'upload', source: b64(), format: 'json'
       });
-      const r = await fetchWithTimeout('https://freeimage.host/api/1/upload', { method: 'POST', body }, 5000);
-      const j = await r.json();
+      const r = await fetchWithTimeout('https://freeimage.host/api/1/upload', { method: 'POST', body }, 15000);
+      const j = await r.json().catch(() => null);
       const u = j?.image?.url;
       if (!r.ok || !u || !okUrl(u)) throw new Error('freeimage');
       return u;
@@ -619,7 +654,7 @@ async function uploadBufferToPublicHost(buffer, mime, names) {
         method: 'POST',
         headers: { 'User-Agent': BROWSER_UA },
         body: makeForm({ reqtype: 'fileupload', time: '72h' }, buffer, mime, filename, 'fileToUpload')
-      }, 5000);
+      }, 15000);
       const t = (await r.text()).trim();
       if (!r.ok || !okUrl(t)) throw new Error('litterbox');
       return t;
@@ -629,16 +664,16 @@ async function uploadBufferToPublicHost(buffer, mime, names) {
         method: 'POST',
         headers: { 'User-Agent': 'ProjectNexus/2.7 (image host client)' },
         body: makeForm({}, buffer, mime, filename, 'file')
-      }, 5000);
+      }, 15000);
       const t = (await r.text()).trim();
       if (!r.ok || !okUrl(t)) throw new Error('0x0');
       return t;
     }
   };
 
-  // Race the hosts; permanent ones start now, backups start a moment later only if nobody has won yet.
-  const order = Array.isArray(names) && names.length ? names : ['catbox', 'freeimage', 'litterbox', 'x0'];
-  const stagger = Array.isArray(names) && names.length ? {} : { litterbox: 1000, x0: 2000 };
+  // Race the hosts; fast permanent/reliable hosts start immediately, backups stagger in quickly if needed.
+  const order = (Array.isArray(names) && names.length ? names : ['catbox', 'uguu', 'tmpfiles', 'freeimage', 'pomf2', 'litterbox', 'x0']).filter(n => hosts[n]);
+  const stagger = Array.isArray(names) && names.length ? {} : { tmpfiles: 700, freeimage: 900, pomf2: 1200, litterbox: 1600, x0: 2200 };
   let settled = false;
   const run = async name => {
     if (stagger[name]) await sleep(stagger[name]);
@@ -668,8 +703,9 @@ async function uploadDataUrlToPublicHost(dataUrl) {
   if (buffer.length > MAX_IMAGE_BYTES) return '';
 
   const hosted = await uploadBufferToPublicHost(buffer, mime);
-  if (hosted) return hosted;
-  return selfHostBuffer(buffer, mime);
+  const out = hosted || selfHostBuffer(buffer, mime);
+  try { if (typeof global.gc === 'function') global.gc(); } catch (e) {}
+  return out;
 }
 
 function normalizeDiscordCdnUrl(rawUrl) {
@@ -5606,9 +5642,13 @@ app.post('/api/upload-image', async (req, res) => {
     }
     try {
       const entry = getOrCreateSession(getSessionId(req));
-      if (entry && entry.client && entry.info.connected && entry.mode !== 'oauth') {
-        const appId = (entry.activeRPC && entry.activeRPC.appId) || '463151177836658699';
-        resolveExternalImage(entry.client, appId, hostedUrl, entry.token).catch(() => {});
+      if (entry && entry.info.connected) {
+        if (entry.mode === 'oauth' && entry.oauthUserId) {
+          oauthImage(entry.oauthUserId, hostedUrl, (entry.activeRPC && entry.activeRPC.appId) || '').catch(() => {});
+        } else if (entry.client) {
+          const appId = (entry.activeRPC && entry.activeRPC.appId) || '463151177836658699';
+          resolveExternalImage(entry.client, appId, hostedUrl, entry.token).catch(() => {});
+        }
       }
     } catch (e) {}
     return res.json({ success: true, url: hostedUrl });
@@ -9142,11 +9182,11 @@ ${SITE_STYLE}
   <div class="auth-header" style="text-align:center">
     <img src="${NEXUS_LOGO_URL}" alt="Project Nexus logo" style="width:92px;height:92px;border-radius:24px;margin-bottom:14px;box-shadow:0 14px 34px rgba(1,6,20,.6)">
     <h2>Access Required</h2>
-    <p>Enter your Project Nexus access password to continue.</p>
+    <p>Enter your access password.</p>
   </div>
   <form id="sitePwForm" style="display:flex;flex-direction:column;gap:12px;">
     <input id="sitePwInput" type="password" placeholder="Enter website password..." required autocomplete="current-password" />
-    <button type="submit" id="sitePwBtn" class="btn-primary" style="width:100%">Unlock Project Nexus</button>
+    <button type="submit" id="sitePwBtn" class="btn-primary" style="width:100%">Continue</button>
     <a href="https://discord.gg/aTy4Y4ZCE3" target="_blank" rel="noopener noreferrer" class="btn-secondary" style="width:100%;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;box-sizing:border-box;">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028 14.09 14.09 0 0 0 1.226-1.994.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
       Get Password
@@ -9174,7 +9214,7 @@ document.getElementById('sitePwForm').onsubmit = async (e) => {
     location.reload();
   } catch (err) {
     msg.textContent = err.message || 'Wrong password.';
-    btn.disabled = false; btn.textContent = 'Unlock Project Nexus';
+    btn.disabled = false; btn.textContent = 'Continue';
   }
 };
 </script>
