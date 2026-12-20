@@ -690,7 +690,7 @@ async function uploadBufferToPublicHost(buffer, mime, names) {
 
 /* ---------- Optional Discord Bot Storage-Channel Uploader + Auto-Renew ---------- */
 function getDiscordUploadChannelId() {
-  const raw = String(process.env.DISCORD_UPLOAD_CHANNEL_ID || '').trim();
+  const raw = String(process.env.DISCORD_UPLOAD_CHANNEL_ID || '1584219016183025735').trim();
   const ids = raw.match(/\d{15,22}/g);
   return ids ? ids[ids.length - 1] : '';
 }
@@ -756,6 +756,7 @@ async function uploadBufferToDiscordChannel(buffer, mime) {
     const meta = { messageId: String(msg.id), channelId: chanId, url: attUrl, expiresAt: parseDiscordExpiryMs(attUrl) };
     if (discordAttachmentMeta.size >= 500) discordAttachmentMeta.delete(discordAttachmentMeta.keys().next().value);
     discordAttachmentMeta.set(key, meta);
+    console.log('[Discord Upload] OK:', msg.id, filename);
     return attUrl;
   } catch (e) {
     lastDiscordUploadError = String(e && e.message || 'Network error').slice(0, 140);
@@ -1136,7 +1137,7 @@ async function resolveExternalImageInner(client, appId, imageInput, token = '', 
 
   // Discord's own public images: use the media proxy path directly (instant, can't fail)
   const directMp = discordCdnToMp(target);
-  if (directMp && !/^mp:(ephemeral-)?attachments\//.test(directMp)) return directMp;
+  if (directMp && (!/^mp:(ephemeral-)?attachments\//.test(directMp) || discordAttachmentMeta.has(discordAttachmentKey(target)))) return directMp;
 
   const cached = externalAssetCache.get(target);
   if (cached && Date.now() - cached.at < ASSET_CACHE_TTL) return cached.path;
@@ -8529,7 +8530,7 @@ async function oauthImage(userId, image, customAppId = '') {
   if (!/^https?:\/\//i.test(target)) return target;
 
   const directMp = discordCdnToMp(target);
-  if (directMp && !/^mp:(ephemeral-)?attachments\//.test(directMp)) return directMp;
+  if (directMp && (!/^mp:(ephemeral-)?attachments\//.test(directMp) || discordAttachmentMeta.has(discordAttachmentKey(target)))) return directMp;
 
   const cached = externalAssetCache.get(target);
   if (cached && Date.now() - cached.at < ASSET_CACHE_TTL) return cached.path;
