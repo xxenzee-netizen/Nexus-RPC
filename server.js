@@ -967,8 +967,10 @@ async function resolveExternalImageInner(client, appId, imageInput, token = '', 
 
   // 1) Page links (tenor/giphy/any site) -> real image URL
   let direct = normalizeDiscordCdnUrl(target);
-  const isTenorPage = /(^|\.)tenor\.com$/i.test(new URL(direct).hostname) && !/\.(gif|png|jpe?g|webp)(\?|$)/i.test(direct);
-  const isGiphyPage = /(^|\.)giphy\.com$/i.test(new URL(direct).hostname) && /\/gifs?\//i.test(direct);
+  let directHost = '';
+  try { directHost = new URL(direct).hostname; } catch (e) {}
+  const isTenorPage = /(^|\.)tenor\.com$/i.test(directHost) && !/\.(gif|png|jpe?g|webp)(\?|$)/i.test(direct);
+  const isGiphyPage = /(^|\.)giphy\.com$/i.test(directHost) && /\/gifs?\//i.test(direct);
   if (isTenorPage || isGiphyPage) {
     const page = await downloadRemote(direct);
     if (page?.kind === 'html') {
@@ -8277,28 +8279,119 @@ function cleanOAuthLink(raw) {
 }
 
 const oauthAssetFailCache = new Map();
-async function oauthImage(userId, image) {
-  const user = oauthUsers.get(userId);
-  if (!user || !/^https?:\/\//i.test(image)) return image;
-  const directMp = discordCdnToMp(image);
-  if (directMp) return directMp;
-  const cached = externalAssetCache.get(image);
-  if (cached && Date.now() - cached.at < ASSET_CACHE_TTL) return cached.path;
-  const failedAt = oauthAssetFailCache.get(image);
-  if (failedAt && Date.now() - failedAt < 2 * 60 * 1000) return image;
-  try {
-    const r = await headlessRequest(user, `/applications/${DISCORD_CLIENT_ID}/external-assets`, { urls: [image] });
-    const data = r.ok ? await r.json() : null;
-    const p = Array.isArray(data) && data[0] && data[0].external_asset_path;
-    if (p) {
-      externalAssetCache.set(image, { path: `mp:${p}`, at: Date.now() });
-      return `mp:${p}`;
+async function oauthProxyOneUrl(user, appIds, url) {
+  const ids = [...new Set(appIds.filter(Boolean))];
+  for (const id of ids) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const r = await headlessRequest(user, `/applications/${id}/external-assets`, { urls: [url] });
+        if (r.status === 429 && attempt === 0) { await sleep(900); continue; }
+        const data = r.ok ? await r.json().catch(() => null) : null;
+        const p = Array.isArray(data) && data[0] && data[0].external_asset_path;
+        if (p) return p.startsWith('mp:') ? p : `mp:${p}`;
+        break;
+      } catch (e) {
+        if (attempt === 0) await sleep(400);
+      }
     }
-    oauthAssetFailCache.set(image, Date.now());
-  } catch (e) {
-    oauthAssetFailCache.set(image, Date.now());
   }
-  return image;
+  return '';
+}
+
+async function oauthImage(userId, image, customAppId = '') {
+  const user = oauthUsers.get(userId);
+  if (!user || !image) return '';
+  let target = sanitizeImageInput(image);
+  if (!target) return '';
+  if (target.startsWith('mp:') || target.startsWith('spotify:')) return target;
+  if (target.startsWith('data:')) {
+    target = await uploadDataUrlToPublicHost(target);
+    if (!target) return '';
+  }
+  if (!/^https?:\/\//i.test(target)) return target;
+
+  const directMp = discordCdnToMp(target);
+  if (directMp && !/^mp:(ephemeral-)?attachments\//.test(directMp)) return directMp;
+
+  const cached = externalAssetCache.get(target);
+  if (cached && Date.now() - cached.at < ASSET_CACHE_TTL) return cached.path;
+
+  const failedAt = oauthAssetFailCache.get(target);
+  if (failedAt && Date.now() - failedAt < 20 * 1000) return '';
+
+  const remember = path => {
+    while (externalAssetCache.size >= 400) externalAssetCache.delete(externalAssetCache.keys().next().value);
+    externalAssetCache.set(target, { path, at: Date.now() });
+    oauthAssetFailCache.delete(target);
+    return path;
+  };
+
+  const appIds = [DISCORD_CLIENT_ID, ...(isDiscordId(customAppId) ? [customAppId] : []), ...FALLBACK_ASSET_APP_IDS].slice(0, 3);
+  let direct = normalizeDiscordCdnUrl(target);
+  let host = '';
+  try { host = new URL(direct).hostname; } catch (e) {}
+  const isTenorPage = /(^|\.)tenor\.com$/i.test(host) && !/\.(gif|png|jpe?g|webp)(\?|$)/i.test(direct);
+  const isGiphyPage = /(^|\.)giphy\.com$/i.test(host) && /\/gifs?\//i.test(direct);
+  if (isTenorPage || isGiphyPage) {
+    try {
+      const page = await downloadRemote(direct);
+      if (page?.kind === 'html') {
+        const imgs = extractPageImages(page.html, direct);
+        if (imgs[0]) direct = imgs[0];
+      }
+    } catch (e) {}
+  }
+
+  // Fast path: try direct + rewritten candidates (imgur/giphy .gif/https)
+  const candidates = buildCandidateImageUrls(direct);
+  for (const cand of candidates) {
+    const out = await oauthProxyOneUrl(user, appIds, cand);
+    if (out && await verifyAssetPath(out)) return remember(out);
+    if (out) return remember(out);
+  }
+
+  // Slow path: download, optimize GIF/image, re-host, and proxy through Discord
+  try {
+    let dl = await downloadRemote(direct);
+    if (!dl && /^http:\/\//i.test(target)) dl = await downloadRemote(target);
+    if (dl?.kind === 'html') {
+      const imgs = extractPageImages(dl.html, direct);
+      for (const img of imgs.slice(0, 2)) {
+        const via = await oauthProxyOneUrl(user, appIds, img);
+        if (via) return remember(via);
+        dl = await downloadRemote(img);
+        if (dl?.kind === 'image') break;
+      }
+    }
+    if (dl?.kind === 'image' && dl.buffer) {
+      let buf = dl.mime === 'image/gif' ? await optimizeGif(dl.buffer) : await optimizeStatic(dl.buffer, dl.mime);
+      if (buf.length <= MAX_IMAGE_BYTES) {
+        const hosts = [
+          () => selfHostBuffer(buf, dl.mime),
+          () => uploadBufferToPublicHost(buf, dl.mime, ['catbox', 'freeimage', 'litterbox'])
+        ];
+        for (const make of hosts) {
+          const hosted = await make().catch(() => '');
+          if (!hosted) continue;
+          const out = await oauthProxyOneUrl(user, appIds, hosted);
+          if (out) return remember(out);
+        }
+        if (dl.mime === 'image/gif') {
+          const small = await optimizeGif(buf, { force: true, maxDim: 256 });
+          if (small && small !== buf && small.length < buf.length) {
+            const hostedTiny = (await selfHostBuffer(small, dl.mime).catch(() => '')) || (await uploadBufferToPublicHost(small, dl.mime).catch(() => ''));
+            if (hostedTiny) {
+              const out = await oauthProxyOneUrl(user, appIds, hostedTiny);
+              if (out) return remember(out);
+            }
+          }
+        }
+      }
+    }
+  } catch (e) {}
+
+  oauthAssetFailCache.set(target, Date.now());
+  return '';
 }
 
 async function buildOAuthActivity(payload, userId, opts = {}) {
@@ -8372,10 +8465,16 @@ async function buildOAuthActivity(payload, userId, opts = {}) {
   }
 
   const assets = {};
-  if (large && !large.startsWith('data:')) assets.large_image = await oauthImage(userId, large);
+  if (large) {
+    const resolvedLarge = await oauthImage(userId, large, gameAppId || rawOAuthAppId);
+    if (resolvedLarge) assets.large_image = resolvedLarge;
+  }
   if ((assets.large_image || payload.mediaKind === 'crunchyroll') && payload.largeText && String(payload.largeText).trim()) assets.large_text = clipText(String(payload.largeText).trim(), 128);
   const small = sanitizeImageInput(payload.smallImage);
-  if (small && !small.startsWith('data:')) assets.small_image = await oauthImage(userId, small);
+  if (small) {
+    const resolvedSmall = await oauthImage(userId, small, gameAppId || rawOAuthAppId);
+    if (resolvedSmall) assets.small_image = resolvedSmall;
+  }
   if (payload.smallText && String(payload.smallText).trim()) assets.small_text = clipText(String(payload.smallText).trim(), 128);
   if (Object.keys(assets).length) act.assets = assets;
 
@@ -8664,7 +8763,7 @@ async function syncOAuthPresence(entry, syncOpts = {}) {
           closeOAuthGateway(entry);
           const prioritized = live.filter(([sl]) => sl === syncOpts.focusSlot)
             .concat(live.filter(([sl]) => sl !== syncOpts.focusSlot))
-            .slice(0, 2);
+            .slice(0, SLOT_NAMES.length);
           const keepSlots = new Set(prioritized.map(([sl]) => sl));
           const sentFallback = [];
           for (const [sl, payload] of prioritized) {
@@ -8686,7 +8785,7 @@ async function syncOAuthPresence(entry, syncOpts = {}) {
             }
             const prioritized = pairs.filter(([sl]) => sl === syncOpts.focusSlot)
               .concat(pairs.filter(([sl]) => sl !== syncOpts.focusSlot))
-              .slice(0, 2);
+              .slice(0, SLOT_NAMES.length);
             const keepSlots = new Set(prioritized.map(([sl]) => sl));
             let firstErr = null;
             for (const [sl, act] of prioritized) {
