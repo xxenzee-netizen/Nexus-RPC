@@ -601,7 +601,7 @@ async function uploadBufferToPublicHost(buffer, mime, names) {
         method: 'POST',
         headers: { 'User-Agent': BROWSER_UA },
         body: makeForm({}, buffer, mime, filename, 'files[]')
-      }, 15000);
+      }, 6000);
       const j = await r.json().catch(() => null);
       const u = j && j.success && Array.isArray(j.files) && j.files[0]?.url ? String(j.files[0].url).trim() : '';
       if (!r.ok || !u || !okUrl(u)) throw new Error('uguu');
@@ -612,7 +612,7 @@ async function uploadBufferToPublicHost(buffer, mime, names) {
         method: 'POST',
         headers: { 'User-Agent': BROWSER_UA },
         body: makeForm({ reqtype: 'fileupload' }, buffer, mime, filename, 'fileToUpload')
-      }, 15000);
+      }, 6000);
       const t = (await r.text()).trim();
       if (!r.ok || !okUrl(t)) throw new Error('catbox');
       return t;
@@ -622,7 +622,7 @@ async function uploadBufferToPublicHost(buffer, mime, names) {
         method: 'POST',
         headers: { 'User-Agent': BROWSER_UA },
         body: makeForm({}, buffer, mime, filename, 'file')
-      }, 15000);
+      }, 6000);
       const j = await r.json().catch(() => null);
       const raw = j && j.status === 'success' && j.data?.url ? String(j.data.url).trim() : '';
       if (!r.ok || !raw || !okUrl(raw)) throw new Error('tmpfiles');
@@ -633,7 +633,7 @@ async function uploadBufferToPublicHost(buffer, mime, names) {
         method: 'POST',
         headers: { 'User-Agent': BROWSER_UA },
         body: makeForm({}, buffer, mime, filename, 'files[]')
-      }, 15000);
+      }, 6000);
       const j = await r.json().catch(() => null);
       const u = j && j.success && Array.isArray(j.files) && j.files[0]?.url ? String(j.files[0].url).trim() : '';
       if (!r.ok || !u || !okUrl(u)) throw new Error('pomf2');
@@ -643,7 +643,7 @@ async function uploadBufferToPublicHost(buffer, mime, names) {
       const body = new URLSearchParams({
         key: '6d207e02198a847aa98d0a2a901485a5', action: 'upload', source: b64(), format: 'json'
       });
-      const r = await fetchWithTimeout('https://freeimage.host/api/1/upload', { method: 'POST', body }, 15000);
+      const r = await fetchWithTimeout('https://freeimage.host/api/1/upload', { method: 'POST', body }, 6000);
       const j = await r.json().catch(() => null);
       const u = j?.image?.url;
       if (!r.ok || !u || !okUrl(u)) throw new Error('freeimage');
@@ -654,7 +654,7 @@ async function uploadBufferToPublicHost(buffer, mime, names) {
         method: 'POST',
         headers: { 'User-Agent': BROWSER_UA },
         body: makeForm({ reqtype: 'fileupload', time: '72h' }, buffer, mime, filename, 'fileToUpload')
-      }, 15000);
+      }, 6000);
       const t = (await r.text()).trim();
       if (!r.ok || !okUrl(t)) throw new Error('litterbox');
       return t;
@@ -664,7 +664,7 @@ async function uploadBufferToPublicHost(buffer, mime, names) {
         method: 'POST',
         headers: { 'User-Agent': 'ProjectNexus/2.7 (image host client)' },
         body: makeForm({}, buffer, mime, filename, 'file')
-      }, 15000);
+      }, 6000);
       const t = (await r.text()).trim();
       if (!r.ok || !okUrl(t)) throw new Error('0x0');
       return t;
@@ -673,7 +673,7 @@ async function uploadBufferToPublicHost(buffer, mime, names) {
 
   // Race the hosts; fast permanent/reliable hosts start immediately, backups stagger in quickly if needed.
   const order = (Array.isArray(names) && names.length ? names : ['catbox', 'uguu', 'tmpfiles', 'freeimage', 'pomf2', 'litterbox', 'x0']).filter(n => hosts[n]);
-  const stagger = Array.isArray(names) && names.length ? {} : { tmpfiles: 700, freeimage: 900, pomf2: 1200, litterbox: 1600, x0: 2200 };
+  const stagger = Array.isArray(names) && names.length ? {} : { freeimage: 300, pomf2: 500, litterbox: 700, x0: 1000 };
   let settled = false;
   const run = async name => {
     if (stagger[name]) await sleep(stagger[name]);
@@ -702,7 +702,10 @@ async function uploadDataUrlToPublicHost(dataUrl) {
   const buffer = mime === 'image/gif' ? await optimizeGif(original) : await optimizeStatic(original, mime);
   if (buffer.length > MAX_IMAGE_BYTES) return '';
 
-  const hosted = await uploadBufferToPublicHost(buffer, mime);
+  const hosted = await Promise.race([
+    uploadBufferToPublicHost(buffer, mime),
+    sleep(5000).then(() => '')
+  ]);
   const out = hosted || selfHostBuffer(buffer, mime);
   try { if (typeof global.gc === 'function') global.gc(); } catch (e) {}
   return out;

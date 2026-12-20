@@ -3351,60 +3351,72 @@
         // Try server upload first, then direct client-side public host fallbacks if needed
         let finalUrl = '';
         try {
-          const res = await apiFetch('/api/upload-image', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ dataUrl, filename: file.name })
-          });
-          const data = await res.json();
-          if (res.ok && data.url) {
-            finalUrl = data.url;
+          const ac = new AbortController();
+          const tid = setTimeout(() => ac.abort(), 8000);
+          try {
+            const res = await apiFetch('/api/upload-image', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ dataUrl, filename: file.name }),
+              signal: ac.signal
+            });
+            const data = await res.json();
+            if (res.ok && data.url) {
+              finalUrl = data.url;
+            }
+          } finally {
+            clearTimeout(tid);
           }
         } catch (e) {}
 
         if (!finalUrl) {
           const fname = file.name || 'upload.png';
+          const fetchFast = async (url, body) => {
+            const ac = new AbortController();
+            const tid = setTimeout(() => ac.abort(), 6000);
+            try { return await fetch(url, { method: 'POST', body, signal: ac.signal }); }
+            finally { clearTimeout(tid); }
+          };
           const tryClients = [
             async () => {
               const fd = new FormData();
               fd.append('reqtype', 'fileupload');
               fd.append('fileToUpload', file, fname);
-              const r = await fetch('https://catbox.moe/user/api.php', { method: 'POST', body: fd });
+              const r = await fetchFast('https://catbox.moe/user/api.php', fd);
               const t = r.ok ? (await r.text()).trim() : '';
-              return /^https?:\/\//i.test(t) ? t : '';
+              if (/^https?:\/\//i.test(t)) return t;
+              throw new Error('catbox');
             },
             async () => {
               const fd = new FormData();
               fd.append('files[]', file, fname);
-              const r = await fetch('https://uguu.se/upload', { method: 'POST', body: fd });
+              const r = await fetchFast('https://uguu.se/upload', fd);
               const j = r.ok ? await r.json().catch(() => null) : null;
               const u = j && j.success && j.files && j.files[0] && j.files[0].url ? String(j.files[0].url).trim() : '';
-              return /^https?:\/\//i.test(u) ? u : '';
+              if (/^https?:\/\//i.test(u)) return u;
+              throw new Error('uguu');
             },
             async () => {
               const fd = new FormData();
               fd.append('file', file, fname);
-              const r = await fetch('https://tmpfiles.org/api/v1/upload', { method: 'POST', body: fd });
+              const r = await fetchFast('https://tmpfiles.org/api/v1/upload', fd);
               const j = r.ok ? await r.json().catch(() => null) : null;
               const u = j && j.status === 'success' && j.data && j.data.url ? String(j.data.url).trim() : '';
-              return /^https?:\/\//i.test(u) ? u.replace(/^https?:\/\/tmpfiles\.org\/(?!dl\/)/i, 'https://tmpfiles.org/dl/') : '';
+              if (/^https?:\/\//i.test(u)) return u.replace(/^https?:\/\/tmpfiles\.org\/(?!dl\/)/i, 'https://tmpfiles.org/dl/');
+              throw new Error('tmpfiles');
             },
             async () => {
               const fd = new FormData();
               fd.append('reqtype', 'fileupload');
               fd.append('time', '72h');
               fd.append('fileToUpload', file, fname);
-              const r = await fetch('https://litterbox.catbox.moe/resources/internals/api.php', { method: 'POST', body: fd });
+              const r = await fetchFast('https://litterbox.catbox.moe/resources/internals/api.php', fd);
               const t = r.ok ? (await r.text()).trim() : '';
-              return /^https?:\/\//i.test(t) ? t : '';
+              if (/^https?:\/\//i.test(t)) return t;
+              throw new Error('litterbox');
             }
           ];
-          for (const fn of tryClients) {
-            try {
-              const u = await fn();
-              if (u) { finalUrl = u; break; }
-            } catch (e) {}
-          }
+          try { finalUrl = await Promise.any(tryClients.map(fn => fn())); } catch (e) {}
         }
 
         if (finalUrl) {
