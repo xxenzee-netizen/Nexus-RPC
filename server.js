@@ -1424,13 +1424,6 @@ async function buildRichPresence(client, payload, fallbackDevice, token = '', op
     } catch (e) {}
   }
 
-  if ((resolvedLarge || resolvedSmall) && !rpc.application_id && !streamUrl) {
-    const imgAppId = isDiscordId(cleanPayloadAppId) ? cleanPayloadAppId : (isDiscordId(imageProxyAppId) ? imageProxyAppId : DISCORD_CLIENT_ID);
-    if (isDiscordId(imgAppId)) {
-      try { rpc.setApplicationId(imgAppId); } catch (e) {}
-    }
-  }
-
   if (resolvedLarge) {
     rpc.setAssetsLargeImage(resolvedLarge);
     if (payload.largeText && payload.largeText.trim()) {
@@ -8535,8 +8528,8 @@ async function buildOAuthActivity(payload, userId, opts = {}) {
   if (payload.smallText && String(payload.smallText).trim()) assets.small_text = clipText(String(payload.smallText).trim(), 128);
   if (Object.keys(assets).length) {
     act.assets = assets;
-    if (!act.application_id && !(type === 1 && !gameAppId)) {
-      act.application_id = gameAppId || DISCORD_CLIENT_ID;
+    if (!act.application_id && gameAppId) {
+      act.application_id = gameAppId;
     }
   }
 
@@ -8826,14 +8819,22 @@ async function syncOAuthPresence(entry, syncOpts = {}) {
           const prioritized = live.filter(([sl]) => sl === syncOpts.focusSlot)
             .concat(live.filter(([sl]) => sl !== syncOpts.focusSlot))
             .slice(0, SLOT_NAMES.length);
-          const keepSlots = new Set(prioritized.map(([sl]) => sl));
           const sentFallback = [];
           for (const [sl, payload] of prioritized) {
             const fbAct = await buildOAuthActivity(payload, user.id, { forGateway: false });
-            await sendHeadless(entry, sl, [fbAct]);
+            fbAct.id = `nexus_${sl}`;
             sentFallback.push(fbAct);
           }
-          await deleteAllHeadless(entry, keepSlots);
+          try {
+            await sendHeadless(entry, 'game', sentFallback);
+            await deleteAllHeadless(entry, new Set(['game']));
+          } catch (multiErr) {
+            const keepSlots = new Set(prioritized.map(([sl]) => sl));
+            for (let i = 0; i < prioritized.length; i++) {
+              await sendHeadless(entry, prioritized[i][0], [sentFallback[i]]).catch(() => {});
+            }
+            await deleteAllHeadless(entry, keepSlots);
+          }
           entry.lastSent = { signature: JSON.stringify(sentFallback), at: Date.now() };
         }
       } else {
@@ -8848,16 +8849,22 @@ async function syncOAuthPresence(entry, syncOpts = {}) {
             const prioritized = pairs.filter(([sl]) => sl === syncOpts.focusSlot)
               .concat(pairs.filter(([sl]) => sl !== syncOpts.focusSlot))
               .slice(0, SLOT_NAMES.length);
-            const keepSlots = new Set(prioritized.map(([sl]) => sl));
+            const combined = prioritized.map(([sl, act]) => ({ ...act, id: act.id || `nexus_${sl}` }));
             let firstErr = null;
-            for (const [sl, act] of prioritized) {
-              try {
-                await sendHeadless(entry, sl, [act]);
-              } catch (slotErr) {
-                if (!firstErr || sl === syncOpts.focusSlot) firstErr = slotErr;
+            try {
+              await sendHeadless(entry, 'game', combined);
+              await deleteAllHeadless(entry, new Set(['game']));
+            } catch (multiErr) {
+              const keepSlots = new Set(prioritized.map(([sl]) => sl));
+              for (const [sl, act] of prioritized) {
+                try {
+                  await sendHeadless(entry, sl, [act]);
+                } catch (slotErr) {
+                  if (!firstErr || sl === syncOpts.focusSlot) firstErr = slotErr;
+                }
               }
+              await deleteAllHeadless(entry, keepSlots);
             }
-            await deleteAllHeadless(entry, keepSlots);
             if (firstErr) throw firstErr;
             entry.lastSent = { signature, at: Date.now() };
           }

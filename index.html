@@ -5421,9 +5421,13 @@
       const smallImgClean = (d.smallImage || '').trim();
 
       const slotOrder = ['game', 'slot3', 'slot4', 'slot5', 'media'];
+      const cleanAppId = (d.appId || '').replace(/\D/g, '');
+      const sameAppSlot = cleanAppId
+        ? SLOT_NAMES.find(k => activeSlotsState[k] && String(activeSlotsState[k].appId || '').replace(/\D/g, '') === cleanAppId)
+        : null;
       const sameTypeSlot = SLOT_NAMES.find(k => activeSlotsState[k] && String(activeSlotsState[k].activityType || 'PLAYING').toUpperCase() === effectiveType);
       const freeSlot = slotOrder.find(k => !activeSlotsState[k]);
-      const targetSlot = sameTypeSlot || freeSlot || 'game';
+      const targetSlot = sameAppSlot || sameTypeSlot || freeSlot || 'game';
 
       const payload = {
         slot: targetSlot,
@@ -5794,7 +5798,15 @@
       const countEl = document.getElementById('customRunningCount');
       const stopAllBtn = document.getElementById('customStopAllBtn');
       if (!listEl) return;
-      const activeList = SLOT_NAMES.map((k, idx) => ({ key: k, num: idx + 1, p: activeSlotsState[k] })).filter(x => x.p);
+      const rawActive = SLOT_NAMES.map((k, idx) => ({ key: k, num: idx + 1, p: activeSlotsState[k] })).filter(x => x.p);
+      const seenAppIds = new Set();
+      const activeList = rawActive.filter(({ p }) => {
+        const aid = String(p.appId || '').replace(/\D/g, '');
+        if (!aid) return true;
+        if (seenAppIds.has(aid)) return false;
+        seenAppIds.add(aid);
+        return true;
+      });
       const wrapEl = document.getElementById('customRunningWrap');
       if (wrapEl) wrapEl.classList.toggle('hidden', activeList.length < 2);
       if (countEl) countEl.textContent = `(${activeList.length}/5)`;
