@@ -1424,6 +1424,13 @@ async function buildRichPresence(client, payload, fallbackDevice, token = '', op
     } catch (e) {}
   }
 
+  if ((resolvedLarge || resolvedSmall) && !rpc.application_id && !streamUrl) {
+    const imgAppId = isDiscordId(cleanPayloadAppId) ? cleanPayloadAppId : (isDiscordId(imageProxyAppId) ? imageProxyAppId : DISCORD_CLIENT_ID);
+    if (isDiscordId(imgAppId)) {
+      try { rpc.setApplicationId(imgAppId); } catch (e) {}
+    }
+  }
+
   if (resolvedLarge) {
     rpc.setAssetsLargeImage(resolvedLarge);
     if (payload.largeText && payload.largeText.trim()) {
@@ -4902,6 +4909,16 @@ async function syncFullDiscordPresence(entry, syncOpts = {}) {
       activities
     });
     if (wsReady) entry.lastPresenceAssertAt = Date.now();
+    if (syncOpts.focusSlot && activities.length > 0) {
+      const t = setTimeout(() => {
+        try {
+          if (entry.syncSeq === syncSeq && entry.client?.user && entry.info?.connected) {
+            entry.client.user.setPresence({ status: statusVal, afk: statusVal === 'idle', activities });
+          }
+        } catch (e) {}
+      }, 1200);
+      if (t.unref) t.unref();
+    }
   } catch (e) {
     try {
       if (entry.client?.user) {
@@ -8516,7 +8533,12 @@ async function buildOAuthActivity(payload, userId, opts = {}) {
     if (resolvedSmall) assets.small_image = resolvedSmall;
   }
   if (payload.smallText && String(payload.smallText).trim()) assets.small_text = clipText(String(payload.smallText).trim(), 128);
-  if (Object.keys(assets).length) act.assets = assets;
+  if (Object.keys(assets).length) {
+    act.assets = assets;
+    if (!act.application_id && !(type === 1 && !gameAppId)) {
+      act.application_id = gameAppId || DISCORD_CLIENT_ID;
+    }
+  }
 
   const buttons = cleanOAuthButtons(payload.buttons);
   if (buttons.length) {
@@ -8816,7 +8838,7 @@ async function syncOAuthPresence(entry, syncOpts = {}) {
         }
       } else {
         const signature = JSON.stringify(acts);
-        const fresh = entry.lastSent && entry.lastSent.signature === signature && Date.now() - entry.lastSent.at < 60000;
+        const fresh = !syncOpts.focusSlot && entry.lastSent && entry.lastSent.signature === signature && Date.now() - entry.lastSent.at < 60000;
         try {
           if (!fresh) {
             const pairs = [];
@@ -10456,7 +10478,7 @@ app.post('/set-rpc', async (req, res) => {
     const nextDevice = payload.device;
     const slot = SLOT_NAMES.includes(payload.slot) ? payload.slot : 'game';
     payload.slot = slot;
-    if (slot !== 'media' && String(payload.activityType || '').toUpperCase() !== 'STREAMING') { try { await resolveGameApp(payload); } catch (e) {} }
+    if (!payload.isCustom && slot !== 'media' && String(payload.activityType || '').toUpperCase() !== 'STREAMING') { try { await resolveGameApp(payload); } catch (e) {} }
     if (slot === 'game' && !payload._fromRotation) stopRotation(entry); // a manual choice overrides rotation
     const prevRpc = entry.slots[slot];
     const sameActivity = prevRpc && prevRpc.name && payload.name &&
