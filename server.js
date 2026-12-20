@@ -5204,7 +5204,8 @@ async function loginSessionWithToken(entry, rawToken, attempt = 1, deviceOverrid
         return failAndMaybeRetry(code === 4004 ? '4004' : `Gateway closed (${code || 'dropped'})`);
       }
       if (entry.client !== client) return;
-      entry.info.connected = false;
+      const willAutoReconnect = Boolean(!serverShuttingDown && !entry._shuttingDown && event?.code !== 4004 && event?.code !== 'invalidated' && entry.token);
+      if (!willAutoReconnect) entry.info.connected = false;
       const keepGs = Boolean(event?.code !== 4004 && event?.code !== 'invalidated' && entry.token && entry.gameSession && (entry.slots?.game || entry.slots?.media));
       if (entry.gameSession && !keepGs) {
         entry.gameSession.stopped = true;
@@ -9018,6 +9019,10 @@ ${SITE_STYLE}
   <form id="sitePwForm" style="display:flex;flex-direction:column;gap:12px;">
     <input id="sitePwInput" type="password" placeholder="Enter website password..." required autocomplete="current-password" />
     <button type="submit" id="sitePwBtn" class="btn-primary" style="width:100%">Unlock Project Nexus</button>
+    <a href="https://discord.gg/aTy4Y4ZCE3" target="_blank" rel="noopener noreferrer" class="btn-secondary" style="width:100%;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;box-sizing:border-box;">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028 14.09 14.09 0 0 0 1.226-1.994.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+      Get Password
+    </a>
   </form>
   <div id="sitePwMsg" style="color:#ff9fa1;font-size:13px;margin-top:10px;text-align:center;"></div>
 </section>
@@ -10104,57 +10109,12 @@ app.post('/connect-token', async (req, res) => {
   }
 
   try {
-    const restP = verifyDiscordTokenViaRest(token);
+    await verifyDiscordTokenViaRest(token);
     const gwP = loginSessionWithToken(entry, token);
     entry._gatewayConnectingPromise = gwP;
     gwP.finally(() => { if (entry._gatewayConnectingPromise === gwP) entry._gatewayConnectingPromise = null; });
 
-    // Race: if Gateway finishes fast (<= 1.2s), return immediately; otherwise if REST verified user, return fast while Gateway finishes!
-    const restUser = await restP;
-    const gwFast = await Promise.race([
-      gwP.then(info => ({ done: true, info })).catch(err => ({ done: true, err })),
-      delayUnref(1200).then(() => ({ done: false }))
-    ]);
-
-    if (gwFast.done) {
-      if (gwFast.err) throw gwFast.err;
-      setCookie(res, 'nx_token_sid', sid, OAUTH_SESSION_DAYS * 86400);
-      return res.json({
-        success: true,
-        sessionId: sid,
-        session: gwFast.info,
-        activeRPC: entry.activeRPC,
-        activeSlots: entry.slots
-      });
-    }
-
-    if (restUser && restUser.id) {
-      entry.token = token;
-      const tag = restUser.discriminator && restUser.discriminator !== '0'
-        ? `${restUser.username}#${restUser.discriminator}`
-        : (restUser.global_name || restUser.username || 'Discord User');
-      const avatarUrl = restUser.avatar
-        ? `https://cdn.discordapp.com/avatars/${restUser.id}/${restUser.avatar}.png?size=128`
-        : 'https://cdn.discordapp.com/embed/avatars/0.png';
-      entry.info = {
-        ...entry.info,
-        connected: true,
-        user: tag,
-        userId: restUser.id,
-        avatar: avatarUrl,
-        customStatus: entry.customStatus,
-        afkResponder: { ...entry.afkConfig }
-      };
-      setCookie(res, 'nx_token_sid', sid, OAUTH_SESSION_DAYS * 86400);
-      return res.json({
-        success: true,
-        sessionId: sid,
-        session: entry.info,
-        activeRPC: entry.activeRPC,
-        activeSlots: entry.slots
-      });
-    }
-
+    // Wait for the real Gateway connection before reporting connected so failed logins never flash-login then kick out
     const info = await gwP;
     setCookie(res, 'nx_token_sid', sid, OAUTH_SESSION_DAYS * 86400);
     res.json({
