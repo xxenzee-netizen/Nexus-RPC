@@ -3909,10 +3909,11 @@ async function startRotation(entry, payloads, everyMs) {
   let i = 0;
   const step = async () => {
     if (!entry.rotation || !entry.client || !entry.info.connected) return;
+    const prevStart = entry.slots.game && entry.slots.game._anchoredStart;
     const p = { ...list[i % list.length] };
     i++;
-    delete p._anchoredStart;
-    delete p._anchoredEnd;
+    if (prevStart && p.timestampMode !== 'none') p._anchoredStart = prevStart;
+    else { delete p._anchoredStart; delete p._anchoredEnd; }
     entry.slots.game = p;
     entry.lastSlot = 'game';
     refreshPrimary(entry);
@@ -10270,13 +10271,9 @@ app.get('/auth/discord/callback', async (req, res) => {
 });
 
 app.get('/logout', async (req, res) => {
-  const user = oauthUserFromReq(req);
-  if (user) {
-    const entry = getOrCreateSession(`oauth:${user.id}`);
-    await oauthLogout(entry, res);
-  } else {
-    setCookie(res, OAUTH_COOKIE, '', 0);
-  }
+  // Keep the user's OAuth session & running RPC alive in the background until Stop RPC is clicked
+  setCookie(res, OAUTH_COOKIE, '', 0);
+  setCookie(res, REMEMBER_COOKIE, '', 0);
   return res.redirect('/login');
 });
 
@@ -10352,29 +10349,17 @@ app.post('/connect-token', async (req, res) => {
 });
 
 app.post('/disconnect', async (req, res) => {
+  // Only sign out of the browser UI; keep the RPC running 24/7 until Stop RPC is clicked
   const sid = getSessionId(req);
   const entry = getOrCreateSession(sid);
-  if (entry.mode === 'oauth') { await oauthLogout(entry, res); return res.json({ success: true, session: defaultInfo() }); }
-
-  if (entry.keepAliveTimer) clearInterval(entry.keepAliveTimer);
-  if (entry.loopTimer) { clearTimeout(entry.loopTimer); entry.loopTimer = null; }
-  await stopGameActivitySession(entry).catch(() => {});
-  if (entry.client) {
-    try {
-      entry.client.removeAllListeners();
-      entry.client.destroy();
-    } catch (e) {}
-    entry.client = null;
+  if (entry.mode === 'oauth') {
+    setCookie(res, OAUTH_COOKIE, '', 0);
+    setCookie(res, REMEMBER_COOKIE, '', 0);
+    return res.json({ success: true, keptRunning: true, session: defaultInfo() });
   }
-
-  stopRotation(entry);
-  entry.token = null;
-  entry.activeRPC = null;
-  entry.slots = Object.fromEntries(SLOT_NAMES.map(k => [k, null]));
-  entry.info = defaultInfo();
   setCookie(res, 'nx_token_sid', '', 0);
   saveTokenStoreNow();
-  res.json({ success: true });
+  res.json({ success: true, keptRunning: true });
 });
 
 app.post('/api/rotation/start', async (req, res) => {
@@ -10520,7 +10505,8 @@ app.post('/set-rpc', async (req, res) => {
         Number(prevRpc.durationSec) === Number(payload.durationSec) &&
         Number(prevRpc.elapsedSec || 0) === Number(payload.elapsedSec || 0)
       ));
-    if (sameActivity && !payload.restart && prevRpc._anchoredStart && !payload._anchoredStart) {
+    if (prevRpc && !payload.restart && prevRpc._anchoredStart && !payload._anchoredStart &&
+        (sameActivity || (prevRpc.dynamicAbout && payload.dynamicAbout && prevRpc.name === payload.name))) {
       payload._anchoredStart = prevRpc._anchoredStart;
       if (prevRpc._anchoredEnd && !payload._anchoredEnd) payload._anchoredEnd = prevRpc._anchoredEnd;
     }
@@ -10690,7 +10676,7 @@ server.keepAliveTimeout = 65 * 1000; // longer than most proxies' idle timeout (
 server.headersTimeout = 66 * 1000;
 server.requestTimeout = 60 * 1000;
 
-// On server restart or crash: stop all active RPCs cleanly while keeping accounts connected
+// On server restart: restore ALL connected accounts (Token + OAuth) and resume ALL running RPCs with their original timers
 startupRestorePromise = new Promise(resolve => setTimeout(resolve, 300)).then(async () => {
   const savedTokens = loadTokenStore();
   for (const saved of savedTokens) {
@@ -10699,30 +10685,31 @@ startupRestorePromise = new Promise(resolve => setTimeout(resolve, 300)).then(as
       const entry = getOrCreateSession(saved.sid);
       if (entry.info?.connected) continue;
       if (saved.installationId) entry.installationId = saved.installationId;
-      entry.slots = Object.fromEntries(SLOT_NAMES.map(k => [k, null]));
-      entry.rotation = null;
-      entry.customStatusRotator = null;
-      entry.schedule = null;
+      if (saved.slots && typeof saved.slots === 'object') {
+        entry.slots = Object.fromEntries(SLOT_NAMES.map(k => [k, saved.slots[k] || null]));
+      }
       if (saved.customStatus) entry.customStatus = saved.customStatus;
+      if (saved.statusType) entry.statusType = saved.statusType;
       if (saved.afkConfig) entry.afkConfig = saved.afkConfig;
       refreshPrimary(entry);
       await loginSessionWithToken(entry, saved.token, 1, saved.device || 'desktop');
-      await sleep(800);
+      if (entry.slots?.game?.dynamicAbout) startDynamicGameLoop(entry, entry.slots.game);
+      await sleep(600);
     } catch (e) {}
   }
   for (const user of oauthUsers.values()) {
     try {
-      const hadSlots = Boolean(user.slots && SLOT_NAMES.some(k => user.slots[k]));
-      user.slots = Object.fromEntries(SLOT_NAMES.map(k => [k, null]));
-      user.rotation = null;
-      user.customStatusRotator = null;
-      if (!hadSlots) continue;
       const entry = getOrCreateSession(`oauth:${user.id}`);
       initOAuthEntry(entry, user);
-      entry.slots = Object.fromEntries(SLOT_NAMES.map(k => [k, null]));
+      if (user.slots && typeof user.slots === 'object') {
+        entry.slots = Object.fromEntries(SLOT_NAMES.map(k => [k, user.slots[k] || null]));
+      }
       refreshPrimary(entry);
-      await oauthClearAll(entry).catch(() => {});
-      await sleep(300);
+      if (liveSlots(entry).length > 0 || (entry.customStatus && (entry.customStatus.text || entry.customStatus.emoji))) {
+        await syncOAuthPresence(entry).catch(() => {});
+        if (entry.slots?.game?.dynamicAbout) startDynamicGameLoop(entry, entry.slots.game);
+      }
+      await sleep(250);
     } catch (e) {}
   }
   saveTokenStoreNow();
@@ -10750,28 +10737,12 @@ function shutdown(signal, exitCode = 0) {
       for (const t of Object.values(entry.imageRetryTimers)) { if (t) clearTimeout(t); }
       entry.imageRetryTimers = {};
     }
-    entry.rotation = null;
-    entry.slots = Object.fromEntries(SLOT_NAMES.map(k => [k, null]));
-    refreshPrimary(entry);
-    if (entry.info) {
-      entry.info.activeGame = null;
-      entry.info.activeDetails = null;
-      entry.info.activeSlots = Object.fromEntries(SLOT_NAMES.map(k => [k, null]));
-    }
     cleanups.push(
-      Promise.allSettled([
-        stopGameActivitySession(entry),
-        entry.client ? forceClearActivityOnClient(entry) : Promise.resolve()
-      ]).then(() => {
+      Promise.resolve().then(() => {
         try { closeOAuthGateway(entry); } catch (e) {}
         try { if (entry.client && typeof entry.client.destroy === 'function') entry.client.destroy(); } catch (e) {}
       })
     );
-  }
-  for (const user of oauthUsers.values()) {
-    user.slots = Object.fromEntries(SLOT_NAMES.map(k => [k, null]));
-    user.rotation = null;
-    user.customStatusRotator = null;
   }
   saveOAuthStoreNow();
   saveTokenStoreNow();
