@@ -7969,31 +7969,39 @@ function oauthUserFromReq(req) {
 const OAUTH_FILE = path.join(DATA_DIR, 'oauth.enc');
 const oauthKey = () => crypto.createHash('sha256').update(`nexus-oauth|${SESSION_SECRET}`).digest();
 
-function saveOAuthStoreNow() {
+let storesHydrated = false;
+function saveOAuthStoreNow(force = false) {
+  if (!storesHydrated && !force) return;
   try {
     const plain = JSON.stringify({ users: [...oauthUsers.values()], sessions: [...oauthSessions.entries()] });
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', oauthKey(), iv);
-    const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
-    fsNode.mkdirSync(DATA_DIR, { recursive: true });
-    fsNode.writeFileSync(OAUTH_FILE, Buffer.concat([iv, cipher.getAuthTag(), enc]), { mode: 0o600 });
+    const payload = Buffer.concat([iv, cipher.getAuthTag(), cipher.update(plain, 'utf8'), cipher.final()]);
+    for (const dir of getWritableDataDirs()) {
+      try {
+        fsNode.mkdirSync(dir, { recursive: true });
+        fsNode.writeFileSync(path.join(dir, 'oauth.enc'), payload, { mode: 0o600 });
+      } catch (e) {}
+    }
   } catch (e) {}
 }
 let oauthSaveTimer = null;
 function saveOAuthStore() {
   if (oauthSaveTimer) return;
-  oauthSaveTimer = setTimeout(() => { oauthSaveTimer = null; saveOAuthStoreNow(); }, 1500);
+  oauthSaveTimer = setTimeout(() => { oauthSaveTimer = null; saveOAuthStoreNow(); }, 500);
   if (oauthSaveTimer.unref) oauthSaveTimer.unref();
 }
 function loadOAuthStore() {
-  try {
-    const buf = fsNode.readFileSync(OAUTH_FILE);
-    const decipher = crypto.createDecipheriv('aes-256-gcm', oauthKey(), buf.slice(0, 12));
-    decipher.setAuthTag(buf.slice(12, 28));
-    const data = JSON.parse(Buffer.concat([decipher.update(buf.slice(28)), decipher.final()]).toString('utf8'));
-    (data.users || []).forEach(u => { if (u && u.id) oauthUsers.set(u.id, u); });
-    (data.sessions || []).forEach(([sid, s]) => { if (sid && s && oauthUsers.has(s.userId)) oauthSessions.set(sid, s); });
-  } catch (e) {}
+  for (const dir of getWritableDataDirs()) {
+    try {
+      const buf = fsNode.readFileSync(path.join(dir, 'oauth.enc'));
+      const decipher = crypto.createDecipheriv('aes-256-gcm', oauthKey(), buf.slice(0, 12));
+      decipher.setAuthTag(buf.slice(12, 28));
+      const data = JSON.parse(Buffer.concat([decipher.update(buf.slice(28)), decipher.final()]).toString('utf8'));
+      (data.users || []).forEach(u => { if (u && u.id && !oauthUsers.has(u.id)) oauthUsers.set(u.id, u); });
+      (data.sessions || []).forEach(([sid, s]) => { if (sid && s && oauthUsers.has(s.userId) && !oauthSessions.has(sid)) oauthSessions.set(sid, s); });
+    } catch (e) {}
+  }
 }
 loadOAuthStore();
 
@@ -8003,13 +8011,19 @@ let tokenSaveTimer = null;
 function serializeTokenSessions() {
   const out = [];
   for (const [sid, entry] of userSessions.entries()) {
-    if (!entry || entry.mode === 'oauth' || !entry.token || !entry.info?.connected) continue;
+    if (!entry || entry.mode === 'oauth' || !entry.token || entry._loggedOut || entry._kicked) continue;
     out.push({
       sid,
       token: entry.token,
       device: entry.device || 'desktop',
       lastSlot: entry.lastSlot || 'game',
       installationId: entry.installationId || null,
+      userInfo: entry.info ? {
+        user: entry.info.user || 'Discord User',
+        userId: entry.info.userId || '',
+        avatar: entry.info.avatar || 'https://cdn.discordapp.com/embed/avatars/0.png',
+        statusType: entry.info.statusType || entry.statusType || 'online'
+      } : null,
       slots: Object.fromEntries(SLOT_NAMES.map(k => [k, stripInternalFields(entry.slots?.[k])])),
       customStatus: entry.customStatus || { statusType: 'online', text: '', emoji: '', emojiId: '', emojiAnimated: false },
       customStatusRotator: entry.customStatusRotator?.running ? {
@@ -8035,7 +8049,8 @@ function serializeTokenSessions() {
   }
   return out;
 }
-function saveTokenStoreNow() {
+function saveTokenStoreNow(force = false) {
+  if (!storesHydrated && !force) return;
   try {
     const plain = JSON.stringify({ sessions: serializeTokenSessions() });
     const iv = crypto.randomBytes(12);
@@ -8045,7 +8060,6 @@ function saveTokenStoreNow() {
       try {
         fsNode.mkdirSync(dir, { recursive: true });
         fsNode.writeFileSync(path.join(dir, 'tokens.enc'), payload, { mode: 0o600 });
-        break;
       } catch (e) {}
     }
   } catch (e) {}
@@ -8056,16 +8070,21 @@ function saveTokenStore() {
   if (tokenSaveTimer.unref) tokenSaveTimer.unref();
 }
 function loadTokenStore() {
+  const bySid = new Map();
   for (const dir of getWritableDataDirs()) {
     try {
       const buf = fsNode.readFileSync(path.join(dir, 'tokens.enc'));
       const decipher = crypto.createDecipheriv('aes-256-gcm', oauthKey(), buf.slice(0, 12));
       decipher.setAuthTag(buf.slice(12, 28));
       const data = JSON.parse(Buffer.concat([decipher.update(buf.slice(28)), decipher.final()]).toString('utf8'));
-      if (Array.isArray(data.sessions) && data.sessions.length) return data.sessions;
+      if (Array.isArray(data.sessions)) {
+        for (const s of data.sessions) {
+          if (s && s.sid && s.token && !bySid.has(s.sid)) bySid.set(s.sid, s);
+        }
+      }
     } catch (e) {}
   }
-  return [];
+  return [...bySid.values()];
 }
 const tokenBackupTimer = setInterval(() => { saveTokenStoreNow(); }, 60 * 1000);
 if (tokenBackupTimer.unref) tokenBackupTimer.unref();
@@ -9393,11 +9412,12 @@ app.post('/admin/api/login', (req, res) => {
 app.use('/admin/api', (req, res, next) => (isAdmin(req) ? next() : res.status(401).json({ error: 'Log in first.' })));
 
 app.get('/admin/api/users', (req, res) => {
-  const users = [...userSessions.entries()].filter(([, e]) => e.info && e.info.connected).map(([sid, e]) => ({
+  const users = [...userSessions.entries()].filter(([, e]) => e && !e._loggedOut && !e._kicked && e.info && (e.info.connected || e.mode === 'oauth' || e.token)).map(([sid, e]) => ({
     id: publicId(sid),
-    name: e.info.user,
-    discordId: e.info.userId,
-    avatar: e.info.avatar,
+    connected: Boolean(e.info && e.info.connected),
+    name: e.info.user || 'Discord User',
+    discordId: e.info.userId || '',
+    avatar: e.info.avatar || 'https://cdn.discordapp.com/embed/avatars/0.png',
     login: e.mode === 'oauth' ? 'Discord' : 'Token',
     statusType: e.info.statusType || e.statusType || 'online',
     device: e.info.device || e.device || 'desktop',
@@ -9679,7 +9699,7 @@ ${SITE_STYLE}
 .tools{display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap}.tools input{flex:1;min-width:180px;padding:12px}.tools button,.user button{padding:10px 16px}
 #list{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}.user{display:flex;flex-direction:column;gap:12px}
 .who,.act{display:flex;gap:12px;align-items:center}.who img{width:46px;height:46px;border-radius:50%}.act{background:var(--bg-elevated);border-radius:12px;padding:10px}.act img{width:56px;height:56px;border-radius:10px;object-fit:cover}
-.act div,.who div{min-width:0;overflow-wrap:anywhere}.act small{display:block}.row{display:flex;gap:10px;margin-top:auto}.row button{flex:1}
+.act div,.who div{min-width:0;overflow-wrap:anywhere}.act small{display:block}.act button,.row button{white-space:nowrap;flex-shrink:0}.row{display:flex;gap:10px;margin-top:auto}.row button{flex:1}
 .admin-modal-bg{position:fixed;inset:0;background:rgba(2,6,23,.78);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:16px;z-index:999}
 .admin-modal{width:100%;max-width:650px;max-height:92vh;overflow-y:auto;background:var(--bg-surface);border:1px solid var(--border);border-radius:18px;padding:20px;box-shadow:0 24px 60px rgba(0,0,0,.6)}
 .ar-game-wrap{position:relative;margin-bottom:10px}
@@ -9855,7 +9875,7 @@ function draw() {
     const setBtn = el('button', 'Set RPC', 'btn-primary'), stop = el('button', 'Stop RPC', 'btn-secondary'), out = el('button', 'Log out', 'btn-secondary');
     img.src = u.avatar; img.alt = '';
     const devLabel = u.device === 'vr' || u.device === 'meta_quest' ? 'VR/Quest' : (u.device || 'desktop');
-    info.append(el('b', u.name), el('br'), el('small', u.login + ' • ' + (u.statusType || 'online') + ' • ' + devLabel), el('br'), el('small', 'ID ' + u.discordId));
+    info.append(el('b', u.name), el('br'), el('small', u.login + ' • ' + (u.connected === false ? 'reconnecting' : (u.statusType || 'online')) + ' • ' + devLabel), el('br'), el('small', 'ID ' + u.discordId));
     who.append(img, info);
     card.append(who);
     u.playing.forEach(p => {
@@ -10260,7 +10280,7 @@ app.get('/auth/discord/callback', async (req, res) => {
 
     const entry = getOrCreateSession(`oauth:${me.id}`);
     initOAuthEntry(entry, user);
-    saveOAuthStore();
+    saveOAuthStoreNow(true);
     if (AUTO_JOIN_ENABLED && /\bguilds\.join\b/.test(String(user.scope || ''))) {
       autoJoinDiscordGuild(me.id, tok.access_token).catch(() => {});
     }
@@ -10677,26 +10697,9 @@ server.headersTimeout = 66 * 1000;
 server.requestTimeout = 60 * 1000;
 
 // On server restart: restore ALL connected accounts (Token + OAuth) and resume ALL running RPCs with their original timers
-startupRestorePromise = new Promise(resolve => setTimeout(resolve, 300)).then(async () => {
+startupRestorePromise = new Promise(resolve => setTimeout(resolve, 200)).then(async () => {
   const savedTokens = loadTokenStore();
-  for (const saved of savedTokens) {
-    try {
-      if (!saved || !saved.sid || !saved.token) continue;
-      const entry = getOrCreateSession(saved.sid);
-      if (entry.info?.connected) continue;
-      if (saved.installationId) entry.installationId = saved.installationId;
-      if (saved.slots && typeof saved.slots === 'object') {
-        entry.slots = Object.fromEntries(SLOT_NAMES.map(k => [k, saved.slots[k] || null]));
-      }
-      if (saved.customStatus) entry.customStatus = saved.customStatus;
-      if (saved.statusType) entry.statusType = saved.statusType;
-      if (saved.afkConfig) entry.afkConfig = saved.afkConfig;
-      refreshPrimary(entry);
-      await loginSessionWithToken(entry, saved.token, 1, saved.device || 'desktop');
-      if (entry.slots?.game?.dynamicAbout) startDynamicGameLoop(entry, entry.slots.game);
-      await sleep(600);
-    } catch (e) {}
-  }
+  // Step 1: Hydrate ALL OAuth & Token users synchronously so /admin sees everyone immediately after restart
   for (const user of oauthUsers.values()) {
     try {
       const entry = getOrCreateSession(`oauth:${user.id}`);
@@ -10705,6 +10708,66 @@ startupRestorePromise = new Promise(resolve => setTimeout(resolve, 300)).then(as
         entry.slots = Object.fromEntries(SLOT_NAMES.map(k => [k, user.slots[k] || null]));
       }
       refreshPrimary(entry);
+    } catch (e) {}
+  }
+  for (const saved of savedTokens) {
+    try {
+      if (!saved || !saved.sid || !saved.token) continue;
+      const entry = getOrCreateSession(saved.sid);
+      entry.token = saved.token;
+      entry.device = saved.device || 'desktop';
+      if (saved.installationId) entry.installationId = saved.installationId;
+      if (saved.slots && typeof saved.slots === 'object') {
+        entry.slots = Object.fromEntries(SLOT_NAMES.map(k => [k, saved.slots[k] || null]));
+      }
+      if (saved.customStatus) entry.customStatus = saved.customStatus;
+      if (saved.statusType) entry.statusType = saved.statusType;
+      if (saved.afkConfig) entry.afkConfig = saved.afkConfig;
+      if (!entry.info?.connected) {
+        const ui = saved.userInfo || {};
+        entry.info = {
+          ...defaultInfo(),
+          connected: false,
+          user: ui.user || 'Discord User',
+          userId: ui.userId || '',
+          avatar: ui.avatar || 'https://cdn.discordapp.com/embed/avatars/0.png',
+          device: entry.device,
+          statusType: ui.statusType || entry.statusType || 'online'
+        };
+      }
+      refreshPrimary(entry);
+    } catch (e) {}
+  }
+  storesHydrated = true;
+  console.log(`[startup] Hydrated ${savedTokens.length} token user(s) and ${oauthUsers.size} OAuth user(s) from disk`);
+
+  // Step 2: Reconnect Token sessions & sync active RPCs in the background
+  for (const saved of savedTokens) {
+    try {
+      if (!saved || !saved.sid || !saved.token) continue;
+      const entry = getOrCreateSession(saved.sid);
+      if (entry._loggedOut || entry._kicked || entry.info?.connected) continue;
+      try {
+        await loginSessionWithToken(entry, saved.token, 1, saved.device || 'desktop');
+        if (entry.slots?.game?.dynamicAbout) startDynamicGameLoop(entry, entry.slots.game);
+      } catch (err) {
+        console.warn(`[startup] Token reconnect retry queued for ${entry.info?.user || saved.sid}:`, err && err.message);
+        const retryT = setTimeout(() => {
+          if (serverShuttingDown || entry._loggedOut || entry._kicked || entry.info?.connected || !entry.token) return;
+          loginSessionWithToken(entry, entry.token, 2, entry.device || 'desktop')
+            .then(() => { if (entry.slots?.game?.dynamicAbout) startDynamicGameLoop(entry, entry.slots.game); })
+            .catch(() => {});
+        }, 15000);
+        if (retryT.unref) retryT.unref();
+      }
+      await sleep(600);
+    } catch (e) {}
+  }
+  // Step 3: Re-sync OAuth presences in the background
+  for (const user of oauthUsers.values()) {
+    try {
+      const entry = getOrCreateSession(`oauth:${user.id}`);
+      if (entry._loggedOut || entry._kicked) continue;
       if (liveSlots(entry).length > 0 || (entry.customStatus && (entry.customStatus.text || entry.customStatus.emoji))) {
         await syncOAuthPresence(entry).catch(() => {});
         if (entry.slots?.game?.dynamicAbout) startDynamicGameLoop(entry, entry.slots.game);
